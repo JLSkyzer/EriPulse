@@ -11,6 +11,9 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import com.google.gson.stream.JsonWriter;
+import java.io.IOException;
 
 /** Process and logical-side measurements. No network, heap dump, or global JVM configuration mutation. */
 public final class PulseCapture implements AutoCloseable {
@@ -26,7 +29,21 @@ public final class PulseCapture implements AutoCloseable {
     private final LatencyWindow tick = new LatencyWindow(4096);
     private final LatencyWindow frame = new LatencyWindow(16384);
     private final LatencyWindow render = new LatencyWindow(16384);
-    private final List<Map<String,Object>> samples = new ArrayList<>();
+        private static final AtomicBoolean DEEP_ACTIVE=new AtomicBoolean();
+    private static final long SAMPLE_BYTE_BUDGET=32L*1024*1024;
+    private final boolean deepRequested;
+    private final int requestedSeconds;
+    private final Supplier<List<ModOriginIndex.Archive>> archiveSupplier;
+    private DeepRecording deep;
+    private boolean ownsDeep;
+    private String deepUnavailable="STOPPED_BEFORE_DEEP_START";
+    private JsonWriter writer;
+    private Path partial, destination;
+    private boolean ownsPartial, writerBroken;
+    private long sampleBytesUsed, sampleRowsDroppedForByteBudget;
+    private int samplesWritten;
+    private long stackCharsRemaining=2_000_000;
+    private volatile long stopRequestedNs;
     private final List<String> errors = new ArrayList<>();
     private final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
     private final Map<Long,Long> previousCpu = new HashMap<>();
@@ -37,9 +54,16 @@ public final class PulseCapture implements AutoCloseable {
     private volatile boolean finished;
 
     public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger) {
+                this(side,directory,seconds,logger,false,List::of);
+    }
+    public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger, boolean deepRequested, Supplier<List<ModOriginIndex.Archive>> archiveSupplier) {
         if (!Set.of("CLIENT","SERVER").contains(side) || seconds<10 || seconds>300) throw new IllegalArgumentException("side/duration");
+        this.deepRequested=deepRequested;this.requestedSeconds=seconds;this.archiveSupplier=Objects.requireNonNull(archiveSupplier);
         this.side=side; this.directory=directory; this.logger=logger;
-        executor=Executors.newSingleThreadScheduledExecutor(r -> { Thread t=new Thread(r,"EriPulse-"+side); t.setDaemon(true); return t; });
+                var worker=new ScheduledThreadPoolExecutor(1,r -> { Thread t=new Thread(r,"EriPulse-"+side); t.setDaemon(true); return t; });
+        worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);worker.setRemoveOnCancelPolicy(true);
+        executor=worker;
+        executor.execute(this::initialize);
         executor.scheduleWithFixedDelay(this::safeSample, 1, 1, TimeUnit.SECONDS);
         executor.schedule(this::close, seconds, TimeUnit.SECONDS);
     }
@@ -52,9 +76,28 @@ public final class PulseCapture implements AutoCloseable {
         previousFrame=now;
     }
     public void addRender(long duration) { if(active()) render.add(duration); }
+        private void initialize(){
+        try {
+            Files.createDirectories(directory);
+            destination=directory.resolve("eripulse-"+side.toLowerCase(Locale.ROOT)+"-"+id+".json");
+            partial=directory.resolve(destination.getFileName()+".partial");
+            var out=Files.newBufferedWriter(partial,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+            ownsPartial=true;writer=JSON.newJsonWriter(out);
+            writer.beginObject();writer.name("schemaVersion").value(1);writer.name("id").value(id.toString());writer.name("side").value(side);
+            writer.name("beganUtc").value(utc.toString());writer.name("minecraft").value("1.20.1");writer.name("javaFeature").value(Runtime.version().feature());
+            writer.name("mode").value(deepRequested?"DEEP":"STANDARD");writer.name("samples").beginArray();
+            if(deepRequested&&!stopping.get()){
+                if(!DEEP_ACTIVE.compareAndSet(false,true)){deepUnavailable="PROCESS_DEEP_CAPTURE_BUSY";return;}
+                ownsDeep=true;
+                try{deep=new DeepRecording(utc,requestedSeconds,ModOriginIndex.scan(archiveSupplier.get()));}
+                catch(RuntimeException|LinkageError ex){deepUnavailable="DEEP_INIT_UNAVAILABLE_"+ex.getClass().getSimpleName();DEEP_ACTIVE.set(false);ownsDeep=false;}
+            }
+        }catch(Exception ex){writerBroken=true;errors.add(ex.getClass().getSimpleName());}
+    }
     private void safeSample() {
         if (!active()) return;
         try { sample(); }
+        catch (IOException ex) { writerBroken=true; if(errors.size()<32)errors.add(ex.getClass().getSimpleName()); }
         catch (RuntimeException ex) { if(errors.size()<32) errors.add(ex.getClass().getName()); }
     }
     private static Map<String,Object> row(Object... pairs) {
@@ -64,8 +107,8 @@ public final class PulseCapture implements AutoCloseable {
     }
     private static Double load(double x) { return x>=0 && Double.isFinite(x) ? x : null; }
     private static Long delta(long current, Long previous) { return current>=0 && previous!=null && previous>=0 && current>=previous ? current-previous : null; }
-    private void sample() {
-        if(samples.size()>=301) return;
+    private void sample() throws IOException {
+        if(writerBroken||writer==null||samplesWritten>=301) return;
         long now=System.nanoTime();
         long interval=now-lastSample;
         var mem=ManagementFactory.getMemoryMXBean();
@@ -96,47 +139,67 @@ public final class PulseCapture implements AutoCloseable {
             long c=cpu?threads.getThreadCpuTime(tid):-1, a=alloc?extended.getThreadAllocatedBytes(tid):-1;
             nextCpu.put(tid,c); nextAlloc.put(tid,a);
             List<String> stack=new ArrayList<>();
-            for(StackTraceElement e:info.getStackTrace()) stack.add(e.getClassName()+"#"+e.getMethodName()+":"+e.getLineNumber());
+                        int omittedFrames=0;
+            for(StackTraceElement e:info.getStackTrace()){
+                String value=e.getClassName()+"#"+e.getMethodName()+":"+e.getLineNumber();
+                if(value.length()>1024||stackCharsRemaining<value.length()){omittedFrames++;continue;}
+                stack.add(value);stackCharsRemaining-=value.length();
+            }
             // Thread names can contain user input. Do not include arbitrary names.
             String label=info.getThreadName().equals("Server thread")?"SERVER_MAIN":info.getThreadName().equals("Render thread")?"RENDER_MAIN": info.getThreadName().startsWith("EriPulse-")?"PROFILER":"OTHER";
             threadRows.add(row("id",tid,"role",label,"state",info.getThreadState().name(),"cpuDeltaNs",delta(c,previousCpu.get(tid)),
-                "allocatedDeltaBytes",delta(a,previousAlloc.get(tid)),"stackSample",stack));
+                "allocatedDeltaBytes",delta(a,previousAlloc.get(tid)),"stackSample",stack,"stackFramesOmitted",omittedFrames));
         }
         previousCpu.clear(); previousCpu.putAll(nextCpu); previousAlloc.clear(); previousAlloc.putAll(nextAlloc);
-        samples.add(row("atMs",(now-origin)/1e6,"intervalMs",interval/1e6,"system",osData,
+        Map<String,Object> observation=row("atMs",(now-origin)/1e6,"intervalMs",interval/1e6,"system",osData,
             "heapUsedBytes",mem.getHeapMemoryUsage().getUsed(),"heapCommittedBytes",mem.getHeapMemoryUsage().getCommitted(),
             "heapMaxBytes",mem.getHeapMemoryUsage().getMax(),"nonHeapUsedBytes",mem.getNonHeapMemoryUsage().getUsed(),
             "gc",gc,"tickWork",tick.drain(),"frameInterval",frame.drain(),"renderEventWork",render.drain(),
             "threadCount",all.length,"omittedThreads",all.length-ids.length,"threadCpuAvailable",cpu,"threadAllocationAvailable",alloc,
-            "threads",threadRows,"collectorWorkMs",(System.nanoTime()-now)/1e6));
+            "threads",threadRows,"collectorWorkMs",(System.nanoTime()-now)/1e6);
+        String encoded=JSON.toJson(observation);long bytes=encoded.getBytes(StandardCharsets.UTF_8).length;
+        if(sampleBytesUsed+bytes>SAMPLE_BYTE_BUDGET){sampleRowsDroppedForByteBudget++;}else{writer.jsonValue(encoded);sampleBytesUsed+=bytes;samplesWritten++;}
         lastSample=now;
     }
     @Override public void close() {
         if(!stopping.compareAndSet(false,true)) return;
+        stopRequestedNs=System.nanoTime();
         executor.execute(() -> {
             try {
                 sample();
-                Files.createDirectories(directory);
-                Path dest=directory.resolve("eripulse-"+side.toLowerCase(Locale.ROOT)+"-"+id+".json");
-                Path temp=directory.resolve(dest.getFileName()+".partial");
-                Map<String,Object> report=row("schemaVersion",1,"id",id.toString(),"side",side,"beganUtc",utc.toString(),
-                    "durationMs",(System.nanoTime()-origin)/1e6,"minecraft","1.20.1","javaFeature",Runtime.version().feature(),
-                    "coverage",row("process","CAPTURED","threadStack","SAMPLED_1HZ","threadAttribution","NOT_ENABLED",
-                        "gpu","NOT_ENABLED","network","NOT_ENABLED","world","NOT_ENABLED","jfr","NOT_ENABLED",
-                        "tickWork",side.equals("SERVER")?"FORGE_EVENT_WINDOW":"NOT_ENABLED",
-                        "frameInterval",side.equals("CLIENT")?"FORGE_RENDER_START_INTERVAL":"NOT_ENABLED"),
-                    "notes",List.of("CPU fractions are 0..1. Thread CPU/allocation are counter deltas, not attributed to the sampled stack.",
-                        "Wall-clock stack sampling is sparse and not a CPU call graph.", "Integrated client/server share process resource metrics; do not sum them.",
-                        "Tick/render values cover Forge event windows, not the complete native GPU or loop.",
-                        "Unavailable metrics are null or explicitly flagged; omittedThreads exposes thread cap."),
-                    "errors",errors,"samples",samples);
-                // Writer runs off game thread. No overwrite of another report.
-                Files.writeString(temp,JSON.toJson(report),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
-                try { Files.move(temp,dest,StandardCopyOption.ATOMIC_MOVE); }
-                catch(AtomicMoveNotSupportedException e) { Files.move(temp,dest); }
-                result=dest; logger.accept("EriPulse report saved: "+dest.getFileName());
+                if(writerBroken||writer==null)throw new IOException("report stream unavailable");
+                Map<String,Object> deepReport=null;
+                if(deep!=null){
+                    try{deepReport=deep.finish(directory.resolve("eripulse-"+id+".temporary.jfr"));}
+                    catch(Exception ex){deepReport=row("status","UNAVAILABLE","reason",ex.getClass().getSimpleName());}
+                }else if(deepRequested){deepReport=row("status","UNAVAILABLE","reason",deepUnavailable);}
+                writer.endArray();writer.name("durationMs").value((stopRequestedNs-origin)/1e6);
+                writer.name("exportStartedAtMs").value((System.nanoTime()-origin)/1e6);
+                writer.name("sampleCount").value(samplesWritten);writer.name("sampleByteBudget").value(SAMPLE_BYTE_BUDGET);
+                writer.name("sampleRowsDroppedForByteBudget").value(sampleRowsDroppedForByteBudget);
+                writer.name("stackCharacterBudgetRemaining").value(stackCharsRemaining);
+                writer.name("coverage");JSON.toJson(row("process","CAPTURED","threadStack","SAMPLED_1HZ_BOUNDED","threadAttribution",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_DECLARED_ARCHIVE_CLASS_EVIDENCE":"NOT_ENABLED",
+                    "gpu","NOT_ENABLED","network",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_SOCKET_EVENTS_ONLY":"NOT_ENABLED","world","NOT_ENABLED","jfr",deepReport==null?"NOT_ENABLED":deepReport.get("status"),
+                    "tickWork",side.equals("SERVER")?"FORGE_EVENT_WINDOW":"NOT_ENABLED","frameInterval",side.equals("CLIENT")?"FORGE_RENDER_START_INTERVAL":"NOT_ENABLED"),Map.class,writer);
+                writer.name("notes");JSON.toJson(List.of("CPU fractions are 0..1. Thread CPU/allocation are counter deltas, not attributed to the sampled stack.",
+                    "Wall-clock stack sampling is sparse and not a CPU call graph.","Integrated client/server share process resource metrics; do not sum them.",
+                    "Tick/render values cover Forge event windows, not the complete native GPU or loop.","Unavailable metrics are null or explicitly flagged; omittedThreads exposes thread cap."),List.class,writer);
+                writer.name("notesFr");JSON.toJson(List.of("CPU : fraction de 0 à 1. Les deltas CPU/allocations par thread ne sont pas attribués à la pile échantillonnée.",
+                    "Les piles espacées ne sont pas un graphe CPU.","Le client et le serveur intégré partagent le processus : ne pas additionner leurs ressources.",
+                    "Les durées tick/rendu couvrent la fenêtre d'événement Forge, pas la boucle entière ni le GPU.","Les données indisponibles sont nulles ou signalées ; omittedThreads décrit le plafond de threads."),List.class,writer);
+                writer.name("errors");JSON.toJson(errors,List.class,writer);
+                writer.name("deep");if(deepReport==null)writer.nullValue();else JSON.toJson(deepReport,Map.class,writer);
+                writer.endObject();writer.close();writer=null;
+                try { Files.move(partial,destination,StandardCopyOption.ATOMIC_MOVE); }
+                catch(AtomicMoveNotSupportedException e) { Files.move(partial,destination); }
+                ownsPartial=false;result=destination;logger.accept("EriPulse report saved: "+destination.getFileName());
             } catch(Exception e) { logger.accept("EriPulse export failed: "+e.getClass().getSimpleName()); }
-            finally { finished=true; executor.shutdown(); }
+            finally {
+                try{if(deep!=null)deep.close();}catch(RuntimeException ignored){}finally{if(ownsDeep)DEEP_ACTIVE.set(false);}
+                if(writer!=null)try{writer.close();}catch(IOException ignored){}
+                if(ownsPartial)try{Files.deleteIfExists(partial);}catch(IOException ignored){}
+                finished=true;executor.shutdown();
+            }
         });
     }
 }

@@ -3,6 +3,8 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.logging.LogUtils;
 import fr.eri.eripulse.core.PulseCapture;
+import fr.eri.eripulse.core.ModOriginIndex;
+import net.minecraftforge.fml.ModList;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -31,6 +33,8 @@ public final class EriPulse {
   d.register(Commands.literal(name).requires(s->!admin || s.hasPermission(2))
    .then(Commands.literal("start").executes(c->reply(c.getSource(),control.start(60)))
     .then(Commands.argument("seconds",IntegerArgumentType.integer(10,300)).executes(c->reply(c.getSource(),control.start(IntegerArgumentType.getInteger(c,"seconds"))))))
+   .then(Commands.literal("deep").executes(c->reply(c.getSource(),control.startDeep(60)))
+    .then(Commands.argument("seconds",IntegerArgumentType.integer(10,300)).executes(c->reply(c.getSource(),control.startDeep(IntegerArgumentType.getInteger(c,"seconds"))))))
    .then(Commands.literal("stop").executes(c->reply(c.getSource(),control.stop())))
    .then(Commands.literal("status").executes(c->reply(c.getSource(),control.status()))));
  }
@@ -44,6 +48,12 @@ public final class EriPulse {
    if(capture!=null&&!capture.finished()) return Component.translatable("eripulse.command.busy");
    capture=new PulseCapture(side,FMLPaths.GAMEDIR.get().resolve("eripulse-reports"),seconds,LOG::info);
    return Component.translatable("eripulse.command.started",sideLabel(),seconds);
+  }
+  public synchronized Component startDeep(int seconds){
+   if(capture!=null&&!capture.finished())return Component.translatable("eripulse.command.busy");
+   capture=new PulseCapture(side,FMLPaths.GAMEDIR.get().resolve("eripulse-reports"),seconds,LOG::info,true,()->ModList.get().getModFiles().stream()
+    .map(f->new ModOriginIndex.Archive(f.getFile().getFilePath(),f.getMods().stream().map(m->m.getModId()).toList())).toList());
+   return Component.translatable("eripulse.command.deepStarted",sideLabel(),seconds);
   }
   public synchronized Component stop(){ if(capture==null || capture.finished()) return Component.translatable("eripulse.command.idle"); capture.close(); return Component.translatable("eripulse.command.exporting"); }
   private Component sideLabel(){return Component.translatable("eripulse.side."+side.toLowerCase(java.util.Locale.ROOT));}

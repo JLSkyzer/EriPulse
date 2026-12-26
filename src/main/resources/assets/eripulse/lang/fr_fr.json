@@ -1,4 +1,5 @@
 {
+  "eripulse.command.deepStarted": "EriPulse : capture approfondie %s demandée (%s s) ; coût de diagnostic accru.",
   "eripulse.command.busy": "EriPulse : une capture ou un export est déjà en cours.",
   "eripulse.command.started": "EriPulse : capture %s démarrée (%s s).",
   "eripulse.command.idle": "EriPulse : aucune capture active.",
