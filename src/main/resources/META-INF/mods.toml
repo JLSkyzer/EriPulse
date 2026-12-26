@@ -1,0 +1,22 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="All Rights Reserved"
+[[mods]]
+modId="eripulse"
+version="${version}"
+displayName="EriPulse"
+authors="EriniumGroup"
+description="Local client and server performance diagnostics."
+displayTest="IGNORE_ALL_VERSION"
+[[dependencies.eripulse]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.23,48)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.eripulse]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="BOTH"
