@@ -2,3 +2,4 @@
 .chart circle{cursor:pointer}
 main,#report,.upload,.panel,.overview,.tableWrap,.chart,.cards,.coverage{min-width:0;max-width:100%} .upload #fileStatus,.overview p,.overview h2{overflow-wrap:anywhere}.tableWrap table{min-width:640px} .coverage{grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}
 main{max-width:1248px}
+#deepContent h3{margin:18px 0 8px}.compact{max-height:300px}#origins{margin:8px 0}.jump{padding:4px 8px;font-size:12px}#deepMeta{overflow-wrap:anywhere}
