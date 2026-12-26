@@ -11,6 +11,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.ChunkEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -21,14 +25,26 @@ public final class EriPulse {
  public static final Logger LOG=LogUtils.getLogger();
  private final Control server=new Control("SERVER");
  private long tickStart;
- private PulseCapture tickOwner;
+ private PulseCapture tickOwner,worldOwner;
+ private long lastWorldNs;
  public EriPulse(){ MinecraftForge.EVENT_BUS.register(this); }
  @SubscribeEvent public void commands(RegisterCommandsEvent e){ register(e.getDispatcher(),"eripulse",server,true); }
  @SubscribeEvent public void tick(TickEvent.ServerTickEvent e){
-  if(e.phase==TickEvent.Phase.START){ tickOwner=server.current(); if(tickOwner!=null)tickStart=System.nanoTime(); }
-  else if(tickOwner!=null){ tickOwner.addTick(System.nanoTime()-tickStart); tickOwner=null; }
+  if(e.phase==TickEvent.Phase.START){ tickOwner=server.current(); if(tickOwner!=null)tickStart=System.nanoTime();else worldOwner=null; }
+  else if(tickOwner!=null){
+   long now=System.nanoTime();tickOwner.addTick(now-tickStart);
+   if(tickOwner.active()&&(worldOwner!=tickOwner||now-lastWorldNs>=1_000_000_000L)){
+    worldOwner=tickOwner;lastWorldNs=now;
+    try{tickOwner.world(ForgeWorldCollector.capture(e.getServer(),tickOwner.elapsedMs()));}catch(RuntimeException ex){LOG.warn("EriPulse world snapshot unavailable: {}",ex.getClass().getSimpleName());}
+   }
+   tickOwner=null;
+  }
  }
- @SubscribeEvent public void stop(ServerStoppingEvent e){ server.stop(); }
+ @SubscribeEvent public void chunkLoad(ChunkEvent.Load e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.chunkEvent(true);}
+ @SubscribeEvent public void chunkUnload(ChunkEvent.Unload e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.chunkEvent(false);}
+ @SubscribeEvent public void entityJoin(EntityJoinLevelEvent e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.entityEvent(true);}
+ @SubscribeEvent public void entityLeave(EntityLeaveLevelEvent e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.entityEvent(false);}
+ @SubscribeEvent public void stop(ServerStoppingEvent e){ server.stop();worldOwner=null; }
  public static void register(CommandDispatcher<CommandSourceStack> d,String name,Control control,boolean admin){
   d.register(Commands.literal(name).requires(s->!admin || s.hasPermission(2))
    .then(Commands.literal("start").executes(c->reply(c.getSource(),control.start(60)))

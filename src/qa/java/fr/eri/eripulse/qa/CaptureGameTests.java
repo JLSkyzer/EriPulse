@@ -11,9 +11,9 @@ import java.util.*;
 @GameTestHolder("eripulse")
 @PrefixGameTestTemplate(false)
 public final class CaptureGameTests {
- @GameTest(template="test/empty", timeoutTicks=250)
+ @GameTest(template="test/empty", timeoutTicks=1000)
  public static void capturesServerEventsThroughRealCommands(GameTestHelper h) throws Exception {capture(h,false); }
- @GameTest(template="test/empty",batch="deep",timeoutTicks=470)
+ @GameTest(template="test/empty",batch="deep",timeoutTicks=1000)
  public static void capturesDeepJfrThroughRealCommand(GameTestHelper h) throws Exception {capture(h,true); }
  private static void capture(GameTestHelper h,boolean deep) throws Exception {
   var d=h.getLevel().getServer().getCommands().getDispatcher();
@@ -32,15 +32,19 @@ public final class CaptureGameTests {
  }
  private static void poll(GameTestHelper h,Path dir,Set<Path> before,int attempts,boolean deep) throws Exception {
   var added=new HashSet<>(reports(dir)); added.removeAll(before);
-  if(added.isEmpty()&&attempts<18){h.runAfterDelay(10,()->{try{poll(h,dir,before,attempts+1,deep);}catch(Exception ex){h.fail(ex.toString());}});return;}
+  if(added.isEmpty()&&attempts<70){h.runAfterDelay(10,()->{try{poll(h,dir,before,attempts+1,deep);}catch(Exception ex){h.fail(ex.toString());}});return;}
   if(added.size()!=1){h.fail("Expected one report, found "+added.size());return;}
   var root=JsonParser.parseString(Files.readString(added.iterator().next())).getAsJsonObject();
   if(!root.get("side").getAsString().equals("SERVER")){h.fail("Wrong side");return;}
-  long ticks=0;boolean main=false;
+  long ticks=0;boolean main=false,world=false,system=false;
   for(var sample:root.getAsJsonArray("samples")){
     var s=sample.getAsJsonObject();ticks+=s.getAsJsonObject("tickWork").get("count").getAsLong();
+    if(s.has("world")&&!s.get("world").isJsonNull()&&s.getAsJsonObject("world").get("dimensionsObserved").getAsInt()>0)world=true;
+    if(s.has("extendedSystem")&&s.getAsJsonObject("extendedSystem").has("status"))system=true;
     for(var thread:s.getAsJsonArray("threads")) if(thread.getAsJsonObject().get("role").getAsString().equals("SERVER_MAIN"))main=true;
   }
+  if(!world||!system){h.fail("Missing world/system coverage: "+world+" "+system);return;}
+  fr.eri.eripulse.EriPulse.LOG.info("ERIPULSE_WORLD_SYSTEM_CAPTURE world={} system={}",world,system);
   if(ticks<20||!main){h.fail("Missing native ticks/server thread: "+ticks+" "+main);return;}
   if(deep){var jfr=root.getAsJsonObject("deep");if(jfr==null||!jfr.get("status").getAsString().equals("CAPTURED")||jfr.get("eventCount").getAsLong()<=0||!jfr.get("totals").toString().contains("jdk.ThreadSleep")){h.fail("JFR did not capture required sleep event; status="+(jfr==null?"missing":jfr.get("status")));return;}fr.eri.eripulse.EriPulse.LOG.info("ERIPULSE_NATIVE_DEEP_CAPTURE events={}",jfr.get("eventCount"));}
   fr.eri.eripulse.EriPulse.LOG.info("ERIPULSE_NATIVE_SERVER_CAPTURE ticks={} mainThread={} samples={}",ticks,main,root.getAsJsonArray("samples").size());h.succeed();

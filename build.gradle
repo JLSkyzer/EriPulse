@@ -13,7 +13,7 @@ minecraft {
     copyIdeResources = true
     runs {
         configureEach { property 'forge.logging.console.level', 'info'; mods { eripulse { source sourceSets.main; source sourceSets.qa } } }
-        client { workingDirectory project.file('run/client') }
+        client { workingDirectory project.file(project.hasProperty('eripulseClientProbe') ? 'run/client-qa-20261226-r5' : 'run/client'); if (project.hasProperty('eripulseClientProbe')) { property 'eripulse.clientProbe','true'; args '--width','1280','--height','720' } }
         server { workingDirectory project.file('run/server'); args '--nogui' }
         gameTestServer { workingDirectory project.file('run/gametest'); property 'forge.enabledGameTestNamespaces', 'eripulse' }
     }
