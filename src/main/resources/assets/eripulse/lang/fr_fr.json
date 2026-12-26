@@ -1,0 +1,11 @@
+{
+  "eripulse.command.busy": "EriPulse : une capture ou un export est déjà en cours.",
+  "eripulse.command.started": "EriPulse : capture %s démarrée (%s s).",
+  "eripulse.command.idle": "EriPulse : aucune capture active.",
+  "eripulse.command.exporting": "EriPulse : export local en cours.",
+  "eripulse.command.recording": "EriPulse : capture %s en cours.",
+  "eripulse.command.failed": "EriPulse : échec de l’export. Consultez le journal local.",
+  "eripulse.command.saved": "EriPulse : fichier enregistré %s",
+  "eripulse.side.server": "serveur",
+  "eripulse.side.client": "client"
+}

@@ -23,7 +23,7 @@ public final class EriPulse {
  public EriPulse(){ MinecraftForge.EVENT_BUS.register(this); }
  @SubscribeEvent public void commands(RegisterCommandsEvent e){ register(e.getDispatcher(),"eripulse",server,true); }
  @SubscribeEvent public void tick(TickEvent.ServerTickEvent e){
-  if(e.phase==TickEvent.Phase.START){ tickOwner=server.current(); tickStart=System.nanoTime(); }
+  if(e.phase==TickEvent.Phase.START){ tickOwner=server.current(); if(tickOwner!=null)tickStart=System.nanoTime(); }
   else if(tickOwner!=null){ tickOwner.addTick(System.nanoTime()-tickStart); tickOwner=null; }
  }
  @SubscribeEvent public void stop(ServerStoppingEvent e){ server.stop(); }
@@ -34,22 +34,23 @@ public final class EriPulse {
    .then(Commands.literal("stop").executes(c->reply(c.getSource(),control.stop())))
    .then(Commands.literal("status").executes(c->reply(c.getSource(),control.status()))));
  }
- private static int reply(CommandSourceStack s,String msg){ s.sendSuccess(()->Component.literal(msg),false); return 1; }
+ private static int reply(CommandSourceStack s,Component msg){ s.sendSuccess(()->msg,false); return 1; }
  public static final class Control {
   private final String side;
   private volatile PulseCapture capture;
   public Control(String side){this.side=side;}
   public PulseCapture current(){var c=capture;return c!=null&&c.active()?c:null;}
-  public synchronized String start(int seconds){
-   if(capture!=null&&!capture.finished()) return "EriPulse: capture or export already running.";
+  public synchronized Component start(int seconds){
+   if(capture!=null&&!capture.finished()) return Component.translatable("eripulse.command.busy");
    capture=new PulseCapture(side,FMLPaths.GAMEDIR.get().resolve("eripulse-reports"),seconds,LOG::info);
-   return "EriPulse: "+side+" capture started ("+seconds+"s).";
+   return Component.translatable("eripulse.command.started",sideLabel(),seconds);
   }
-  public synchronized String stop(){ if(capture==null || capture.finished()) return "EriPulse: no active capture."; capture.close(); return "EriPulse: exporting locally."; }
-  public String status(){var c=capture;if(c==null)return "EriPulse: idle.";
-   if(c.active())return "EriPulse: recording "+side;
-   if(!c.finished())return "EriPulse: exporting.";
-   return c.result()==null?"EriPulse: export failed.":"EriPulse: saved "+c.result().getFileName();
+  public synchronized Component stop(){ if(capture==null || capture.finished()) return Component.translatable("eripulse.command.idle"); capture.close(); return Component.translatable("eripulse.command.exporting"); }
+  private Component sideLabel(){return Component.translatable("eripulse.side."+side.toLowerCase(java.util.Locale.ROOT));}
+  public Component status(){var c=capture;if(c==null)return Component.translatable("eripulse.command.idle");
+   if(c.active())return Component.translatable("eripulse.command.recording",sideLabel());
+   if(!c.finished())return Component.translatable("eripulse.command.exporting");
+   return c.result()==null?Component.translatable("eripulse.command.failed"):Component.translatable("eripulse.command.saved",c.result().getFileName().toString());
   }
  }
 }

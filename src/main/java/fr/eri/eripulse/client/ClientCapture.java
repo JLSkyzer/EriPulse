@@ -14,7 +14,7 @@ public final class ClientCapture {
  private static PulseCapture owner;
  @SubscribeEvent public static void commands(RegisterClientCommandsEvent e){EriPulse.register(e.getDispatcher(),"eripulsec",CONTROL,false);}
  @SubscribeEvent public static void render(TickEvent.RenderTickEvent e){
-  if(e.phase==TickEvent.Phase.START){owner=CONTROL.current();renderStart=System.nanoTime();if(owner!=null)owner.frameStart(renderStart);}
+  if(e.phase==TickEvent.Phase.START){owner=CONTROL.current();if(owner!=null){renderStart=System.nanoTime();owner.frameStart(renderStart);}}
   else if(owner!=null){owner.addRender(System.nanoTime()-renderStart);owner=null;}
  }
  @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut e){CONTROL.stop();}
