@@ -1,6 +1,8 @@
 # EriPulse 0.1.0-alpha.1
 
-Profiler ponctuel Minecraft **Forge 1.20.1 (47.4.23+), Java 17**, par EriniumGroup. Alpha privée de diagnostic, testée en client et serveur. Les limites de mesure restent explicites. EriPulse reste inactif en dehors d’une capture. Il n'envoie aucun rapport sur Internet.
+Profiler ponctuel Minecraft **Forge 1.20.1 (47.4.23+), Java 17**, par EriniumGroup. Alpha publique de diagnostic, testée en client et serveur. Les limites de mesure restent explicites. EriPulse reste inactif en dehors d’une capture. Il n'envoie aucun rapport sur Internet.
+
+**Téléchargement / Download:** [GitHub Release v0.1.0-alpha.1](https://github.com/JLSkyzer/EriPulse/releases/tag/v0.1.0-alpha.1) — mod JAR, sources, lecteur/viewer.
 
 ## Français — démarrage rapide
 
