@@ -28,6 +28,7 @@ public final class PulseCapture implements AutoCloseable {
     private final UUID id = UUID.randomUUID();
     private final LatencyWindow tick = new LatencyWindow(4096);
     private final LatencyWindow frame = new LatencyWindow(16384);
+    private final FrameTailStats frameQuality;
     private final LatencyWindow render = new LatencyWindow(16384);
     private final LatencyWindow gpu = new LatencyWindow(16384);
     private volatile GpuQueryRing.Counters gpuCounters;
@@ -67,6 +68,7 @@ public final class PulseCapture implements AutoCloseable {
         if (!Set.of("CLIENT","SERVER").contains(side) || seconds<10 || seconds>300) throw new IllegalArgumentException("side/duration");
         this.deepRequested=deepRequested;this.requestedSeconds=seconds;this.archiveSupplier=Objects.requireNonNull(archiveSupplier);
         this.side=side; this.directory=directory; this.logger=logger;
+        frameQuality=side.equals("CLIENT")?new FrameTailStats():null;
                 var worker=new ScheduledThreadPoolExecutor(1,r -> { Thread t=new Thread(r,"EriPulse-"+side); t.setDaemon(true); return t; });
         worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);worker.setRemoveOnCancelPolicy(true);
         executor=worker;
@@ -80,7 +82,7 @@ public final class PulseCapture implements AutoCloseable {
     public Path result() { return result; }
     public void addTick(long duration) { if(active()) tick.add(duration); }
     public synchronized void frameStart(long now) {
-        if(active() && previousFrame != 0 && now >= previousFrame) frame.add(now-previousFrame);
+        if(active() && previousFrame != 0 && now >= previousFrame){long ns=now-previousFrame;frame.add(ns);if(frameQuality!=null)frameQuality.add(ns);}
         previousFrame=now;
     }
     public void addRender(long duration) { if(active()) render.add(duration); }
@@ -194,6 +196,7 @@ public final class PulseCapture implements AutoCloseable {
                 }else if(deepRequested){deepReport=row("status","UNAVAILABLE","reason",deepUnavailable);}
                 writer.endArray();writer.name("durationMs").value((stopRequestedNs-origin)/1e6);
                 writer.name("exportStartedAtMs").value((System.nanoTime()-origin)/1e6);
+                writer.name("frameQuality"); if(frameQuality==null)writer.nullValue();else JSON.toJson(frameQuality.snapshot(),FrameTailStats.Summary.class,writer);
                 writer.name("sampleCount").value(samplesWritten);writer.name("sampleByteBudget").value(SAMPLE_BYTE_BUDGET);
                 writer.name("sampleRowsDroppedForByteBudget").value(sampleRowsDroppedForByteBudget);
                 writer.name("stackCharacterBudgetRemaining").value(stackCharsRemaining);

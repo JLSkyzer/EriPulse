@@ -36,7 +36,7 @@ public final class ClientCaptureProbe {
   try{
    require(now-BOOT<180_000_000_000L,"client probe deadline");
    if(!created){
-    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals("client-qa-20261226-r5"),"unexpected QA profile");
+    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals("client-qa-20261226-r7"),"unexpected QA profile");
     if(mc.getOverlay()==null&&mc.screen instanceof AccessibilityOnboardingScreen screen&&!qaContinueClicked){
      require(mc.level==null&&mc.player==null,"unexpected world at accessibility screen");
      var choices=screen.children().stream().filter(x->x instanceof Button b&&b.active&&b.visible&&b.getMessage().equals(CommonComponents.GUI_CONTINUE)).map(x->(Button)x).toList();
@@ -66,7 +66,7 @@ public final class ClientCaptureProbe {
     require(ClientCommandHandler.runCommand("eripulsec start 20"),"client command not handled");
     requested=true;started=now;return;
    }
-   if(!stopRequested&&now-started>=6_000_000_000L){
+   if(!stopRequested&&now-started>=12_000_000_000L){
     require(ClientCommandHandler.runCommand("eripulsec stop"),"client stop not handled");
     stopRequested=true;stopAt=now;return;
    }
@@ -86,6 +86,7 @@ public final class ClientCaptureProbe {
    require(frames>=20&&render>=20&&ticks==0&&renderThread,"missing frame/render or wrong side");
    require(!gpuStatus.equals("NOT_ENABLED"),"GPU provider never attempted");
    require(!gpuStatus.equals("CAPTURED_OPENGL_EVENT_BOUNDARY")||gpu>0,"GPU claimed captured without samples");
+   var quality=root.getAsJsonObject("frameQuality");require(quality!=null&&quality.get("observedFrames").getAsLong()==frames&&frames>=100,"capture-wide frame count");require(quality.get("status").getAsString().equals("CAPTURED_EXACT_TAIL"),"tail not exact");require(quality.get("worstOnePercentCount").getAsLong()==(frames+99)/100,"tail count");double slow=quality.get("worstOnePercentMeanMs").getAsDouble(),low=quality.get("onePercentLowFps").getAsDouble();require(slow>=quality.get("meanIntervalMs").getAsDouble()&&Math.abs(low-1000.0/slow)<1e-8,"1pct reciprocal");EriPulse.LOG.info("ERIPULSE_NATIVE_FRAME_QUALITY frames={} worstCount={} lowFps={} p99Ms={}",frames,quality.get("worstOnePercentCount"),low,quality.get("p99IntervalMs"));
    EriPulse.LOG.info("ERIPULSE_NATIVE_GPU_CAPTURE status={} samples={}",gpuStatus,gpu);
    EriPulse.LOG.info("ERIPULSE_NATIVE_CLIENT_CAPTURE frames={} render={} serverTicks={} renderThread={} windows={}",frames,render,ticks,renderThread,root.getAsJsonArray("samples").size());
    done=true;mc.stop();

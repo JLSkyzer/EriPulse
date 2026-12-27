@@ -98,6 +98,7 @@ public final class DeepRecording implements AutoCloseable {
             Map<HotKey,Agg> hotspots=new HashMap<>();
             Map<Bucket,Agg> timeline=new HashMap<>();
             List<Map<String,Object>> details=new ArrayList<>();
+            JfrStackEvidence stackEvidence=new JfrStackEvidence();
             long eventCount=0, droppedHot=0,droppedTime=0,droppedDetail=0,unexpected=0;
             boolean capped=false;
             try(var input=new RecordingFile(temp)){
@@ -117,8 +118,10 @@ public final class DeepRecording implements AutoCloseable {
                         var frames=trace.getFrames();var leaf=frames.get(0);
                         var key=new HotKey(type,safeFrame(leaf),origins.resolve(safeClass(leaf)));
                         if(hotspots.size()<MAX_HOTSPOTS||hotspots.containsKey(key))hotspots.computeIfAbsent(key,k->new Agg()).add(at,duration,bytes);else droppedHot++;
-                        if(details.size()<MAX_DETAILS)for(int i=0;i<Math.min(MAX_FRAMES,frames.size());i++)stack.add(safeFrame(frames.get(i)));
-                    }
+                        List<JfrStackEvidence.Frame> retained=new ArrayList<>(Math.min(MAX_FRAMES,frames.size()));
+                        for(int i=0;i<Math.min(MAX_FRAMES,frames.size());i++){var f=frames.get(i);String name=safeFrame(f);retained.add(new JfrStackEvidence.Frame(name,origins.resolve(safeClass(f))));if(details.size()<MAX_DETAILS)stack.add(name);}
+                        stackEvidence.observeRetained(type,role(e),retained,frames.size(),trace.isTruncated(),at,duration,bytes);
+                    }else stackEvidence.observeRetained(type,role(e),List.of(),0,trace!=null&&trace.isTruncated(),at,duration,bytes);
                     // Capture a subset of high-duration events with evidence; do not dump all raw fields.
                     if(!SAMPLES.contains(type)&&!type.equals("jdk.ObjectAllocationSample")&&duration>=2_000_000){
                         if(details.size()<MAX_DETAILS)details.add(map("type",type,"atMs",at,"durationNs",duration,"bytes",bytes,"role",role(e),"stack",stack));else droppedDetail++;
@@ -131,11 +134,14 @@ public final class DeepRecording implements AutoCloseable {
                 .forEach(x->hotRows.add(map("type",x.getKey().type,"leaf",x.getKey().frame,"origin",x.getKey().origin,"metrics",x.getValue().row())));
             timeline.entrySet().stream().sorted(Comparator.<Map.Entry<Bucket,Agg>>comparingLong(x->x.getKey().seconds).thenComparing(x->x.getKey().type))
                 .forEach(x->timeRows.add(map("type",x.getKey().type,"bucketSecond",x.getKey().seconds,"metrics",x.getValue().row())));
+            Map<String,Object> evidence=stackEvidence.report();
+            long evidenceBytes=new com.google.gson.Gson().toJson(evidence).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if(evidenceBytes>8L*1024*1024){evidence=new LinkedHashMap<>(evidence);evidence.put("status","UNAVAILABLE_BYTE_BUDGET");evidence.put("omittedEvidenceBytes",evidenceBytes);evidence.put("inclusiveHotspots",List.of());evidence.put("candidateCallerHotspots",List.of());evidence.put("sampledCallStacks",List.of());}
             return map("status","CAPTURED","scope","JVM_PROCESS_SHARED_CLIENT_SERVER","startedUtc",started.toString(),"stoppedUtc",recording.getStopTime().toString(),
                 "rawBytesTemporary",rawBytes,"maxRecordingBytes",MAX_JFR_BYTES,"retention","BOUNDED_JFR_REPOSITORY_MAY_EVICT_OLD_CHUNKS",
                 "enabledTypes",enabled,"unsupportedTypes",unsupported,"eventCount",eventCount,"eventCapReached",capped,"droppedHotspotEvents",droppedHot,
                 "droppedTimelineEvents",droppedTime,"droppedDetails",droppedDetail,"ignoredEventTypes",unexpected,"origins",origins.coverage(),
-                "totals",totalRows,"leafHotspots",hotRows,"timeline",timeRows,"durationEvents",details,
+                "totals",totalRows,"leafHotspots",hotRows,"timeline",timeRows,"durationEvents",details,"stackEvidence",evidence,
                 "notes",List.of("ExecutionSample/NativeMethodSample are statistical counts, not exact CPU durations.",
                     "Duration sums may overlap threads or nested GC phases and are not additive wall time.",
                     "ObjectAllocationSample weight is sampled allocation estimate, not exact retained memory.",
