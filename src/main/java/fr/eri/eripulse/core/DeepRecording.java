@@ -8,8 +8,8 @@ import java.util.*;
 
 /** One explicitly requested, process-wide JFR recording; export only allowlisted scalar/stack fields. */
 public final class DeepRecording implements AutoCloseable {
-    private static final int MAX_EVENTS=250_000, MAX_HOTSPOTS=4096, MAX_TIMELINE=4096, MAX_FRAMES=16, MAX_DETAILS=1024;
-    private static final long MAX_JFR_BYTES=32L*1024*1024;
+    private static final int MAX_HOTSPOTS=4096, MAX_TIMELINE=4096, MAX_FRAMES=16, MAX_DETAILS=1024;
+    private static final long MAX_JFR_BYTES=64L*1024*1024;
     private static final Set<String> SAMPLES=Set.of("jdk.ExecutionSample","jdk.NativeMethodSample");
     private static final Set<String> BYTES=Set.of("jdk.FileRead","jdk.FileWrite","jdk.SocketRead","jdk.SocketWrite","jdk.ObjectAllocationSample");
     private static final List<String> REQUESTED=List.of("jdk.ExecutionSample","jdk.NativeMethodSample","jdk.ObjectAllocationSample",
@@ -37,11 +37,12 @@ public final class DeepRecording implements AutoCloseable {
                 var settings=recording.enable(type).withStackTrace();
                 if(SAMPLES.contains(type))settings.withPeriod(Duration.ofMillis(20));
                 else if(type.equals("jdk.ObjectAllocationSample"))settings.with("throttle","150/s");
+                else if(type.equals("jdk.ThreadPark")||type.equals("jdk.ThreadSleep"))settings.withThreshold(Duration.ofMillis(20));
                 else if(!type.equals("jdk.GarbageCollection")&&!type.equals("jdk.GCPhasePause"))settings.withThreshold(Duration.ofMillis(2));
                 enabled.add(type);
             }
             recording.start();started=recording.getStartTime();
-        }catch(RuntimeException ex){recording.close();throw ex;}
+        }catch(RuntimeException ex){try{recording.close();}finally{origins.close();}throw ex;}
     }
     private static final class Agg {
         long count, totalNs, maxNs, bytes;
@@ -99,21 +100,32 @@ public final class DeepRecording implements AutoCloseable {
             Map<Bucket,Agg> timeline=new HashMap<>();
             List<Map<String,Object>> details=new ArrayList<>();
             JfrStackEvidence stackEvidence=new JfrStackEvidence();
+            JfrCallTree callTree=new JfrCallTree();
+            long treeWallNs=0;
+
             long eventCount=0, droppedHot=0,droppedTime=0,droppedDetail=0,unexpected=0;
-            boolean capped=false;
+            JfrEvidenceBudget evidenceBudget=new JfrEvidenceBudget();
+            Long firstEventMs=null,lastEventMs=null;
             try(var input=new RecordingFile(temp)){
                 while(input.hasMoreEvents()){
-                    if(eventCount>=MAX_EVENTS){capped=true;break;}
                     var e=input.readEvent();String type=e.getEventType().getName();
                     if(!enabled.contains(type)){unexpected++;continue;}
                     eventCount++;
                     long at=Duration.between(origin,e.getStartTime()).toMillis();
+                    firstEventMs=firstEventMs==null?at:Math.min(firstEventMs,at);
+                    lastEventMs=lastEventMs==null?at:Math.max(lastEventMs,at);
                     long duration=Math.max(0,e.getDuration().toNanos());
                     long bytes=BYTES.contains(type)?byteCount(e,type):0;
                     totals.computeIfAbsent(type,k->new Agg()).add(at,duration,bytes);
                     var bucket=new Bucket(type,Math.floorDiv(at,1000));
                     if(timeline.size()<MAX_TIMELINE||timeline.containsKey(bucket))timeline.computeIfAbsent(bucket,k->new Agg()).add(at,duration,bytes);else droppedTime++;
-                    var trace=e.getStackTrace();List<String> stack=new ArrayList<>();
+                    // Always retain aggregate totals/timeline; costly stack evidence has independent type/second quotas.
+                    var entireTrace=e.getStackTrace();
+                    long treeStart=System.nanoTime();
+                    callTree.observe(type,role(e),entireTrace==null?List.of():entireTrace.getFrames(),entireTrace!=null&&entireTrace.isTruncated(),duration,bytes);
+                    treeWallNs+=System.nanoTime()-treeStart;
+                    if(!evidenceBudget.accept(type,at))continue;
+                    var trace=entireTrace;List<String> stack=new ArrayList<>();
                     if(trace!=null&&!trace.getFrames().isEmpty()){
                         var frames=trace.getFrames();var leaf=frames.get(0);
                         var key=new HotKey(type,safeFrame(leaf),origins.resolve(safeClass(leaf)));
@@ -137,12 +149,19 @@ public final class DeepRecording implements AutoCloseable {
             Map<String,Object> evidence=stackEvidence.report();
             long evidenceBytes=new com.google.gson.Gson().toJson(evidence).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             if(evidenceBytes>8L*1024*1024){evidence=new LinkedHashMap<>(evidence);evidence.put("status","UNAVAILABLE_BYTE_BUDGET");evidence.put("omittedEvidenceBytes",evidenceBytes);evidence.put("inclusiveHotspots",List.of());evidence.put("candidateCallerHotspots",List.of());evidence.put("sampledCallStacks",List.of());}
+            long treeReportStart=System.nanoTime();
+            Map<String,Object> callTreeReport=callTree.report(origins);
+            long treeReportWallNs=System.nanoTime()-treeReportStart;
             return map("status","CAPTURED","scope","JVM_PROCESS_SHARED_CLIENT_SERVER","startedUtc",started.toString(),"stoppedUtc",recording.getStopTime().toString(),
                 "rawBytesTemporary",rawBytes,"maxRecordingBytes",MAX_JFR_BYTES,"retention","BOUNDED_JFR_REPOSITORY_MAY_EVICT_OLD_CHUNKS",
-                "enabledTypes",enabled,"unsupportedTypes",unsupported,"eventCount",eventCount,"eventCapReached",capped,"droppedHotspotEvents",droppedHot,
+                "enabledTypes",enabled,"unsupportedTypes",unsupported,"eventCount",eventCount,"eventCapReached",false,"eventEvidenceThrottled",evidenceBudget.dropped()>0,
+                "firstRetainedEventAtMs",firstEventMs,"lastRetainedEventAtMs",lastEventMs,
+                "stackEvidenceBudget",evidenceBudget.report(),"droppedHotspotEvents",droppedHot,
                 "droppedTimelineEvents",droppedTime,"droppedDetails",droppedDetail,"ignoredEventTypes",unexpected,"origins",origins.coverage(),
-                "totals",totalRows,"leafHotspots",hotRows,"timeline",timeRows,"durationEvents",details,"stackEvidence",evidence,
-                "notes",List.of("ExecutionSample/NativeMethodSample are statistical counts, not exact CPU durations.",
+                "callTree",callTreeReport,"callTreeAggregateWallNs",treeWallNs,"callTreeReportWallNs",treeReportWallNs,"totals",totalRows,"leafHotspots",hotRows,"timeline",timeRows,"durationEvents",details,"stackEvidence",evidence,
+                "notes",List.of("All allowlisted events remaining in the bounded recording contribute to totals; legacy stack evidence is sampled with per-type/second quotas; call tree aggregates every retained event independently.",
+                    "ThreadPark and ThreadSleep threshold is 20ms; other non-GC duration event thresholds are 2ms. Wait durations are not CPU load.",
+                    "ExecutionSample/NativeMethodSample are statistical counts, not exact CPU durations.",
                     "Duration sums may overlap threads or nested GC phases and are not additive wall time.",
                     "ObjectAllocationSample weight is sampled allocation estimate, not exact retained memory.",
                     "File/socket path, hostname, addresses, payload, arbitrary thread names and raw metadata are not exported.",
@@ -151,5 +170,5 @@ public final class DeepRecording implements AutoCloseable {
             try{close();}finally{if(owned)Files.deleteIfExists(temp);}
         }
     }
-    @Override public void close(){if(!closed){closed=true;recording.close();}}
+    @Override public void close(){if(!closed){closed=true;try{recording.close();}finally{origins.close();}}}
 }

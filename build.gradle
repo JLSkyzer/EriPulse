@@ -4,7 +4,7 @@ plugins {
     id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
 }
 group = 'fr.eri'
-version = '0.1.0-alpha.1'
+version = '0.1.0-alpha.2'
 base { archivesName = 'eripulse-forge-1.20.1' }
 java { toolchain.languageVersion = JavaLanguageVersion.of(17); withSourcesJar() }
 sourceSets { qa }

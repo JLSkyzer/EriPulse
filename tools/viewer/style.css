@@ -18,3 +18,5 @@ main{max-width:1248px}
   #networkTimeHead th:first-child { width:38%; }
 }
 @media(max-width:600px){#dimensionTimingPanel .tableWrap table{table-layout:fixed;width:100%;min-width:0;font-size:11px}#dimensionTimingPanel th,#dimensionTimingPanel td{padding:5px 3px;white-space:normal;overflow-wrap:anywhere;word-break:normal}#dimensionTimingPanel th:first-child{width:29%}#dimensionTimingPanel th:nth-child(2){width:15%}#dimensionTimingPanel th:nth-child(3){width:11%}#dimensionTimingPanel th:nth-child(n+4){width:15%}}
+
+.ctPath{overflow-wrap:anywhere;line-height:1.55}.ctMethodButton{text-align:left;white-space:normal;overflow-wrap:anywhere;max-width:42rem}#callTreePanel .controls select{max-width:100%}#callTreePanel #ctOrigin{min-width:9rem}

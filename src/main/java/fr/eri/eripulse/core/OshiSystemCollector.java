@@ -32,6 +32,7 @@ public final class OshiSystemCollector {
  }
  public Map<String,Object> sample(){
   long begin=System.nanoTime();Map<String,Object> result=new LinkedHashMap<>();Map<String,String> coverage=new TreeMap<>();
+  Map<String,Double> stages=new LinkedHashMap<>();long stage=System.nanoTime();
   result.put("provider","OSHI_6_2_2_LOCAL");result.put("coverage",coverage);
   try{
    var proc=os.getProcess(pid);
@@ -44,12 +45,14 @@ public final class OshiSystemCollector {
     oldRead=read;oldWrite=write;coverage.put("ownProcess","OSHI_REPORTED_PLATFORM_DEPENDENT");
    }
   }catch(RuntimeException|LinkageError e){coverage.put("ownProcess","UNAVAILABLE_"+e.getClass().getSimpleName());}
+  stages.put("ownProcess",(System.nanoTime()-stage)/1e6);stage=System.nanoTime();
   try{
    var mem=hardware.getMemory();var vm=mem.getVirtualMemory();
    result.put("systemMemory",map("physicalBytes",nonnegative(mem.getTotal()),"availableBytes",nonnegative(mem.getAvailable()),
     "swapBytesTotal",nonnegative(vm.getSwapTotal()),"swapBytesUsed",nonnegative(vm.getSwapUsed()),"swapPagesInTotal",nonnegative(vm.getSwapPagesIn()),"swapPagesOutTotal",nonnegative(vm.getSwapPagesOut())));
    coverage.put("systemMemory","OSHI_REPORTED_PLATFORM_DEPENDENT");
   }catch(RuntimeException|LinkageError e){coverage.put("systemMemory","UNAVAILABLE_"+e.getClass().getSimpleName());}
+  stages.put("systemMemory",(System.nanoTime()-stage)/1e6);stage=System.nanoTime();
   try{
    long[][] now=hardware.getProcessor().getProcessorCpuLoadTicks();
    List<Double> cpu=new ArrayList<>(Math.min(256,now.length));
@@ -58,6 +61,7 @@ public final class OshiSystemCollector {
    coverage.put("logicalCpu","OSHI_DELTA_TICKS_EXCLUDING_IDLE_IOWAIT");
    previousCpu=new long[Math.min(256,now.length)][];for(int i=0;i<previousCpu.length;i++)previousCpu[i]=now[i].clone();
   }catch(RuntimeException|LinkageError e){coverage.put("logicalCpu","UNAVAILABLE_"+e.getClass().getSimpleName());}
+  stages.put("logicalCpu",(System.nanoTime()-stage)/1e6);stage=System.nanoTime();
   if(gpuInventory==null){
    try{
     var list=hardware.getGraphicsCards();var cards=new ArrayList<Map<String,Object>>();for(var card:list){
@@ -67,6 +71,7 @@ public final class OshiSystemCollector {
     gpuInventory=List.copyOf(cards);result.put("gpuInventory",gpuInventory);result.put("gpuInventoryOmitted",Math.max(0,list.size()-8));coverage.put("gpuInventory","STATIC_ADAPTER_INFO_NOT_UTILIZATION_OR_USAGE");
    }catch(RuntimeException|LinkageError e){coverage.put("gpuInventory","UNAVAILABLE_"+e.getClass().getSimpleName());gpuInventory=List.of();}
   }
+  stages.put("gpuInventory",(System.nanoTime()-stage)/1e6);result.put("collectorStagesMs",stages);
   result.put("collectorWorkMs",(System.nanoTime()-begin)/1e6);
   result.put("notes",List.of("Platform-reported process IO counters are not physical disk throughput; zero may reflect unsupported accounting.",
     "GPU inventory is adapter model and reported capacity, not GPU utilization or live VRAM usage.",

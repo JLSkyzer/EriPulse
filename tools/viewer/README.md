@@ -9,3 +9,9 @@ Capture-wide frame quality (R7): exact retained slow tail, 1% and 0.1% low with 
 Unified viewer: collector costs include CPU measurement and OS sample sequence/timestamp; selected-window dimensions are logical-server wall-time brackets, not additive CPU. Network views separate connection object events from uncompressed packet codec bytes and show explicit wire-byte unavailability. These panels accept missing older-schema data and reject inconsistent new data. Desktop and mobile reports remain entirely local.
 
 Lecteur unifié : coûts du collecteur, heure et séquence de mesure système, durées par dimension et observations réseau séparées par direction/type. Les octets codec sont non compressés, pas des octets transmis sur le réseau. Les données anciennes ou indisponibles restent explicitement absentes. Le rapport demeure local.
+
+## Alpha.2 (FR/EN)
+
+Call trees group retained JFR events by type/thread role; select a group, metric, then a child or parent. Inclusive, self and omitted values share one group denominator. Missing old trees display as unavailable. Worker CPU/allocation and deep export costs are separate; these are not total JVM overhead.
+
+Les arbres JFR regroupent les événements retenus par catégorie et rôle. Choisir le groupe, la métrique, puis un enfant ou parent ; valeurs inclusives, propres et omises ont le même dénominateur. Les anciens rapports sans arbre restent lisibles. Coûts du worker CPU/allocations et export deep séparés, sans prétendre au coût total JVM.

@@ -52,7 +52,8 @@ public final class PulseCapture implements AutoCloseable {
     private boolean ownsPartial, writerBroken;
     private long sampleBytesUsed, sampleRowsDroppedForByteBudget;
     private int samplesWritten;
-    private long samplerEncodeNs,samplerWriteNs,samplerCpuNs,samplerCpuMeasuredRows;
+    private long samplerEncodeNs,samplerWriteNs,samplerCpuNs,samplerCpuMeasuredRows,samplerAllocBytes,samplerAllocMeasuredRows;
+    private Long deepExportCpuNs,deepExportAllocatedBytes,deepExportWallNs;
     private long stackCharsRemaining=2_000_000;
     private volatile long stopRequestedNs;
     private final List<String> errors = new ArrayList<>();
@@ -149,7 +150,7 @@ public final class PulseCapture implements AutoCloseable {
         if(writerBroken||writer==null||samplesWritten>=301) return;
         long now=System.nanoTime();
         long interval=now-lastSample;
-        long workerCpuBefore=threads.isCurrentThreadCpuTimeSupported()&&threads.isThreadCpuTimeEnabled()?threads.getCurrentThreadCpuTime():-1;
+        long workerCpuBefore=currentThreadCpu();long workerAllocBefore=currentThreadAllocated();
         var mem=ManagementFactory.getMemoryMXBean();
         var os=ManagementFactory.getOperatingSystemMXBean();
         int processors=os.getAvailableProcessors();
@@ -229,8 +230,12 @@ public final class PulseCapture implements AutoCloseable {
         if(sampleBytesUsed+bytes>SAMPLE_BYTE_BUDGET){sampleRowsDroppedForByteBudget++;}else{writer.jsonValue(encoded);sampleBytesUsed+=bytes;samplesWritten++;}
         samplerWriteNs+=System.nanoTime()-encodeEnd;
         if(workerCpuBefore>=0){long after=threads.getCurrentThreadCpuTime();if(after>=workerCpuBefore){samplerCpuNs+=after-workerCpuBefore;samplerCpuMeasuredRows++;}}
+        if(workerAllocBefore>=0){long after=currentThreadAllocated();if(after>=workerAllocBefore){samplerAllocBytes+=after-workerAllocBefore;samplerAllocMeasuredRows++;}}
         lastSample=now;
     }
+    private long currentThreadCpu(){return threads.isCurrentThreadCpuTimeSupported()&&threads.isThreadCpuTimeEnabled()?threads.getCurrentThreadCpuTime():-1;}
+    private long currentThreadAllocated(){return threads instanceof com.sun.management.ThreadMXBean ext&&ext.isThreadAllocatedMemorySupported()&&ext.isThreadAllocatedMemoryEnabled()?ext.getThreadAllocatedBytes(Thread.currentThread().getId()):-1;}
+    private static Long measuredDelta(long before,long after){return before>=0&&after>=before?after-before:null;}
     @Override public void close() {
         if(!stopping.compareAndSet(false,true)) return;
         stopRequestedNs=System.nanoTime();systemSampler.close();PacketCaptureRouter.detach(networkRun);
@@ -240,13 +245,19 @@ public final class PulseCapture implements AutoCloseable {
                 if(writerBroken||writer==null)throw new IOException("report stream unavailable");
                 Map<String,Object> deepReport=null;
                 if(deep!=null){
+                    long wall=System.nanoTime(),cpu0=currentThreadCpu(),alloc0=currentThreadAllocated();
                     try{deepReport=deep.finish(directory.resolve("eripulse-"+id+".temporary.jfr"));}
                     catch(Exception ex){deepReport=row("status","UNAVAILABLE","reason",ex.getClass().getSimpleName());}
+                    finally{deepExportWallNs=System.nanoTime()-wall;deepExportCpuNs=measuredDelta(cpu0,currentThreadCpu());deepExportAllocatedBytes=measuredDelta(alloc0,currentThreadAllocated());}
                 }else if(deepRequested){deepReport=row("status","UNAVAILABLE","reason",deepUnavailable);}
                 writer.endArray();writer.name("durationMs").value((stopRequestedNs-origin)/1e6);
                 writer.name("exportStartedAtMs").value((System.nanoTime()-origin)/1e6);
                 writer.name("frameQuality"); if(frameQuality==null)writer.nullValue();else JSON.toJson(frameQuality.snapshot(),FrameTailStats.Summary.class,writer);
-                writer.name("samplerCosts");JSON.toJson(row("encodeWallNsTotal",samplerEncodeNs,"writeWallNsTotal",samplerWriteNs,"samplerThreadCpuNsTotal",samplerCpuMeasuredRows>0?samplerCpuNs:null,"samplerCpuMeasuredRows",samplerCpuMeasuredRows),Map.class,writer);
+                Map<String,Object> osCost=systemSampler.observation(origin);
+                writer.name("samplerCosts");JSON.toJson(row("encodeWallNsTotal",samplerEncodeNs,"writeWallNsTotal",samplerWriteNs,"samplerThreadCpuNsTotal",samplerCpuMeasuredRows>0?samplerCpuNs:null,"samplerCpuMeasuredRows",samplerCpuMeasuredRows,
+                    "samplerThreadAllocatedBytesTotal",samplerAllocMeasuredRows>0?samplerAllocBytes:null,"samplerAllocationMeasuredRows",samplerAllocMeasuredRows,"deepExportCpuNs",deepExportCpuNs,"deepExportAllocatedBytes",deepExportAllocatedBytes,"deepExportWallNs",deepExportWallNs,"costScope","MEASURED_WORKER_COST_NOT_TOTAL_JVM_A_B_OVERHEAD",
+                    "osWorkerCpuNsTotal",osCost.get("workerCpuNsTotal"),"osWorkerAllocatedBytesTotal",osCost.get("workerAllocatedBytesTotal"),
+                    "osWorkerCpuMeasuredRows",osCost.get("workerCpuMeasuredRows"),"osWorkerAllocationMeasuredRows",osCost.get("workerAllocationMeasuredRows"),"osWorkerInFlightAtStop",osCost.get("inFlight")),Map.class,writer);
                 writer.name("sampleCount").value(samplesWritten);writer.name("sampleByteBudget").value(SAMPLE_BYTE_BUDGET);
                 writer.name("sampleRowsDroppedForByteBudget").value(sampleRowsDroppedForByteBudget);
                 writer.name("stackCharacterBudgetRemaining").value(stackCharsRemaining);
