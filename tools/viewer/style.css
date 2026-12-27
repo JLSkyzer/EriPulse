@@ -8,3 +8,13 @@ main{max-width:1248px}
 #fpsEquivalent,#gpuQueryStatus{margin:10px 0}#gpuQueryCards{margin-bottom:12px}#gpuQueryPanel .tag{white-space:normal} #gpuQueryPanel .sectionTitle{flex-wrap:wrap}
 
 #stackRows details{max-width:680px} #stackRows details ol{padding-left:1.3rem;overflow-wrap:anywhere} #stackRows details li{padding:.15rem 0} #comparisonStatus{margin-top:1rem} #comparisonRows td:first-child{min-width:12rem} #stackRows td{max-width:36rem}
+
+/* Network tables retain all measurement columns on narrow screens. */
+@media (max-width: 600px) {
+  #networkPanel .tableWrap table { width:100%; min-width:0; table-layout:fixed; }
+  #networkPanel th,#networkPanel td { white-space:normal; overflow-wrap:anywhere; padding:7px 5px; font-size:12px; }
+  #networkTotalsHead th:first-child { width:36%; }
+  #networkTypeHead th:first-child { width:50%; }
+  #networkTimeHead th:first-child { width:38%; }
+}
+@media(max-width:600px){#dimensionTimingPanel .tableWrap table{table-layout:fixed;width:100%;min-width:0;font-size:11px}#dimensionTimingPanel th,#dimensionTimingPanel td{padding:5px 3px;white-space:normal;overflow-wrap:anywhere;word-break:normal}#dimensionTimingPanel th:first-child{width:29%}#dimensionTimingPanel th:nth-child(2){width:15%}#dimensionTimingPanel th:nth-child(3){width:11%}#dimensionTimingPanel th:nth-child(n+4){width:15%}}

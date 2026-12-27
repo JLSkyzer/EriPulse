@@ -19,7 +19,21 @@ class PulseCaptureTest {
   assertEquals(2,row.getAsJsonObject("tickWork").get("count").getAsInt());
   assertEquals(51,row.getAsJsonObject("tickWork").get("maxMs").getAsDouble());
   assertTrue(row.get("heapUsedBytes").getAsLong()>0); assertTrue(row.getAsJsonArray("threads").size()>0);
+  var stages=row.getAsJsonObject("collectorStagesMs");for(String name:java.util.List.of("osMxBean","processCounter","physicalMemory","gcAndIds","threadInfo","threadCounters","threadRows")) assertTrue(stages.get(name).getAsDouble()>=0);
+  var costs=root.getAsJsonObject("samplerCosts");assertTrue(costs.get("encodeWallNsTotal").getAsLong()>=0);assertTrue(costs.get("writeWallNsTotal").getAsLong()>=0);
+  assertEquals("PROCESS_CPU_NS_DELTA_DIVIDED_BY_WALL_AND_AVAILABLE_PROCESSORS",row.getAsJsonObject("system").get("processCpuFractionSource").getAsString());
+  assertTrue(row.getAsJsonObject("system").get("processCpuFraction").isJsonNull());
   try(var paths=Files.list(temp)){assertEquals(1,paths.count());}
+ }
+ @Test void cpuFractionRejectsUnknownAndChangedCapacity(){
+  assertEquals(.25,PulseCapture.processFraction(200,100,200,100,4,4));
+  assertNull(PulseCapture.processFraction(1,2,200,100,4,4));
+  assertNull(PulseCapture.processFraction(200,100,200,100,4,8));
+  assertNull(PulseCapture.processFraction(200,100,100,100,4,4));
+  assertNull(PulseCapture.processFraction(1000,100,200,100,4,4));
+  assertEquals(.5,PulseCapture.systemFraction(java.util.Map.of("cpuOmitted",0,"logicalCpuBusyFractions",java.util.List.of(.25,.75))));
+  assertNull(PulseCapture.systemFraction(java.util.Map.of("cpuOmitted",1,"logicalCpuBusyFractions",java.util.List.of(.5))));
+  assertNull(PulseCapture.systemFraction(java.util.Map.of("cpuOmitted",0,"logicalCpuBusyFractions",java.util.Arrays.asList(.5,null))));
  }
  @Test void rejectsBadDuration(){ assertThrows(IllegalArgumentException.class,()->new PulseCapture("CLIENT",temp,9,msg->{})); }
 }

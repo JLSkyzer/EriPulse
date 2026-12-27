@@ -1,6 +1,7 @@
 plugins {
     id 'java'
     id 'net.minecraftforge.gradle' version '6.0.54'
+    id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
 }
 group = 'fr.eri'
 version = '0.1.0-alpha.1'
@@ -13,15 +14,17 @@ minecraft {
     copyIdeResources = true
     runs {
         configureEach { property 'forge.logging.console.level', 'info'; mods { eripulse { source sourceSets.main; source sourceSets.qa } } }
-        client { workingDirectory project.file(project.hasProperty('eripulseClientProbe') ? 'run/client-qa-20261226-r7' : 'run/client'); if (project.hasProperty('eripulseClientProbe')) { property 'eripulse.clientProbe','true'; args '--width','1280','--height','720' } }
+        client { workingDirectory project.file(project.hasProperty('eripulseClientProbe') ? 'run/client-qa-unified-20261227-r1' : 'run/client'); if (project.hasProperty('eripulseClientProbe')) { property 'eripulse.clientProbe','true'; args '--width','1280','--height','720' } }
         server { workingDirectory project.file('run/server'); args '--nogui' }
         gameTestServer { workingDirectory project.file('run/gametest'); property 'forge.enabledGameTestNamespaces', 'eripulse' }
     }
 }
-repositories { mavenCentral() }
+repositories { mavenCentral(); maven { url = 'https://repo.spongepowered.org/repository/maven-public/' } }
+mixin { add sourceSets.main, 'eripulse.refmap.json'; config 'eripulse.mixins.json' }
 dependencies {
     qaImplementation sourceSets.main.output
     minecraft 'net.minecraftforge:forge:1.20.1-47.4.23'
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
 }
@@ -32,5 +35,5 @@ tasks.named('processResources', ProcessResources).configure {
     inputs.property 'version', project.version
     filesMatching('META-INF/mods.toml') { expand(version: project.version) }
 }
-tasks.named('jar', Jar).configure { finalizedBy 'reobfJar' }
+tasks.named('jar', Jar).configure { manifest.attributes('MixinConfigs': 'eripulse.mixins.json'); finalizedBy 'reobfJar' }
 tasks.withType(AbstractArchiveTask).configureEach { preserveFileTimestamps = false; reproducibleFileOrder = true }

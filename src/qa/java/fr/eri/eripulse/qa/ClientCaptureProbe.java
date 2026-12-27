@@ -36,7 +36,7 @@ public final class ClientCaptureProbe {
   try{
    require(now-BOOT<180_000_000_000L,"client probe deadline");
    if(!created){
-    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals("client-qa-20261226-r7"),"unexpected QA profile");
+    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals("client-qa-unified-20261227-r1"),"unexpected QA profile");
     if(mc.getOverlay()==null&&mc.screen instanceof AccessibilityOnboardingScreen screen&&!qaContinueClicked){
      require(mc.level==null&&mc.player==null,"unexpected world at accessibility screen");
      var choices=screen.children().stream().filter(x->x instanceof Button b&&b.active&&b.visible&&b.getMessage().equals(CommonComponents.GUI_CONTINUE)).map(x->(Button)x).toList();
@@ -64,6 +64,8 @@ public final class ClientCaptureProbe {
    if(now-ready<5_000_000_000L)return;
    if(!requested){
     require(ClientCommandHandler.runCommand("eripulsec start 20"),"client command not handled");
+    require(mc.getConnection()!=null&&mc.getConnection().getConnection().isMemoryConnection(),"not local memory channel");
+    mc.getConnection().send(new net.minecraft.network.protocol.game.ServerboundSwingPacket(net.minecraft.world.InteractionHand.MAIN_HAND));
     requested=true;started=now;return;
    }
    if(!stopRequested&&now-started>=12_000_000_000L){
@@ -87,6 +89,10 @@ public final class ClientCaptureProbe {
    require(!gpuStatus.equals("NOT_ENABLED"),"GPU provider never attempted");
    require(!gpuStatus.equals("CAPTURED_OPENGL_EVENT_BOUNDARY")||gpu>0,"GPU claimed captured without samples");
    var quality=root.getAsJsonObject("frameQuality");require(quality!=null&&quality.get("observedFrames").getAsLong()==frames&&frames>=100,"capture-wide frame count");require(quality.get("status").getAsString().equals("CAPTURED_EXACT_TAIL"),"tail not exact");require(quality.get("worstOnePercentCount").getAsLong()==(frames+99)/100,"tail count");double slow=quality.get("worstOnePercentMeanMs").getAsDouble(),low=quality.get("onePercentLowFps").getAsDouble();require(slow>=quality.get("meanIntervalMs").getAsDouble()&&Math.abs(low-1000.0/slow)<1e-8,"1pct reciprocal");EriPulse.LOG.info("ERIPULSE_NATIVE_FRAME_QUALITY frames={} worstCount={} lowFps={} p99Ms={}",frames,quality.get("worstOnePercentCount"),low,quality.get("p99IntervalMs"));
+   var network=root.getAsJsonObject("network");var streams=network.getAsJsonObject("snapshot").getAsJsonArray("streams");long in=streams.get(0).getAsJsonObject().get("events").getAsLong(),out=streams.get(1).getAsJsonObject().get("events").getAsLong();
+   long codecIn=streams.get(2).getAsJsonObject().get("events").getAsLong(),codecOut=streams.get(3).getAsJsonObject().get("events").getAsLong();
+   require(in>0&&out>0&&codecIn==0&&codecOut==0,"expected memory connection object events without codec serialization");
+   EriPulse.LOG.info("ERIPULSE_NATIVE_MEMORY_PACKETS objectIn={} objectOut={} codecIn=0 codecOut=0 wireBytes=UNAVAILABLE",in,out);
    EriPulse.LOG.info("ERIPULSE_NATIVE_GPU_CAPTURE status={} samples={}",gpuStatus,gpu);
    EriPulse.LOG.info("ERIPULSE_NATIVE_CLIENT_CAPTURE frames={} render={} serverTicks={} renderThread={} windows={}",frames,render,ticks,renderThread,root.getAsJsonArray("samples").size());
    done=true;mc.stop();

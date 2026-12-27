@@ -5,3 +5,7 @@ Selected-window latency distribution separates frame intervals, render CPU-event
 Optional R6 bounded stack evidence: role-separated inclusive frames, candidate declared-archive callers, retained stack sequence and explicit caps/losses. The comparison panel imports a second report locally; same logical side required, different capture modes flagged. Summaries include bounded rows and comparison observations. Worst window p95 is not a global p95; no attribution causality claimed.
 
 Capture-wide frame quality (R7): exact retained slow tail, 1% and 0.1% low with minimum samples and explicit missing state; not display FPS.
+
+Unified viewer: collector costs include CPU measurement and OS sample sequence/timestamp; selected-window dimensions are logical-server wall-time brackets, not additive CPU. Network views separate connection object events from uncompressed packet codec bytes and show explicit wire-byte unavailability. These panels accept missing older-schema data and reject inconsistent new data. Desktop and mobile reports remain entirely local.
+
+Lecteur unifié : coûts du collecteur, heure et séquence de mesure système, durées par dimension et observations réseau séparées par direction/type. Les octets codec sont non compressés, pas des octets transmis sur le réseau. Les données anciennes ou indisponibles restent explicitement absentes. Le rapport demeure local.

@@ -27,6 +27,10 @@ public final class EriPulse {
  private long tickStart;
  private PulseCapture tickOwner,worldOwner;
  private long lastWorldNs;
+ // A single logical-server LevelTickEvent bracket; never retain a Level or chunk.
+ private PulseCapture dimensionOwner;
+ private String dimensionId;
+ private long dimensionStart;
  public EriPulse(){ MinecraftForge.EVENT_BUS.register(this); }
  @SubscribeEvent public void commands(RegisterCommandsEvent e){ register(e.getDispatcher(),"eripulse",server,true); }
  @SubscribeEvent public void tick(TickEvent.ServerTickEvent e){
@@ -40,11 +44,27 @@ public final class EriPulse {
    tickOwner=null;
   }
  }
+ @SubscribeEvent public void dimensionTick(TickEvent.LevelTickEvent e){
+  if(!(e.level instanceof ServerLevel level)||!level.getServer().isSameThread())return;
+  var current=server.current();
+  if(e.phase==TickEvent.Phase.START){
+   if(dimensionOwner!=null&&dimensionOwner==current)dimensionOwner.unmatchedDimensionTick();
+   dimensionOwner=current;dimensionId=null;
+   if(current!=null){dimensionId=level.dimension().location().toString();dimensionStart=System.nanoTime();}
+   return;
+  }
+  if(e.phase!=TickEvent.Phase.END)return;
+  var owner=dimensionOwner;var id=dimensionId;long start=dimensionStart;
+  dimensionOwner=null;dimensionId=null;
+  if(current==null)return; // A capture stopped mid-bracket: no completed observation.
+  if(owner!=current||id==null||!id.equals(level.dimension().location().toString())){current.unmatchedDimensionTick();return;}
+  owner.addDimensionTick(id,System.nanoTime()-start);
+ }
  @SubscribeEvent public void chunkLoad(ChunkEvent.Load e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.chunkEvent(true);}
  @SubscribeEvent public void chunkUnload(ChunkEvent.Unload e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.chunkEvent(false);}
  @SubscribeEvent public void entityJoin(EntityJoinLevelEvent e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.entityEvent(true);}
  @SubscribeEvent public void entityLeave(EntityLeaveLevelEvent e){var c=server.current();if(c!=null&&e.getLevel() instanceof ServerLevel)c.entityEvent(false);}
- @SubscribeEvent public void stop(ServerStoppingEvent e){ server.stop();worldOwner=null; }
+ @SubscribeEvent public void stop(ServerStoppingEvent e){ server.stop();worldOwner=null;dimensionOwner=null;dimensionId=null; }
  public static void register(CommandDispatcher<CommandSourceStack> d,String name,Control control,boolean admin){
   d.register(Commands.literal(name).requires(s->!admin || s.hasPermission(2))
    .then(Commands.literal("start").executes(c->reply(c.getSource(),control.start(60)))

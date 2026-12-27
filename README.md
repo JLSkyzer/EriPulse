@@ -1,6 +1,6 @@
 # EriPulse 0.1.0-alpha.1
 
-Profiler ponctuel Minecraft **Forge 1.20.1 (47.4.23+), Java 17**, par EriniumGroup. Première alpha privée testée, pas une version finale. EriPulse reste inactif en dehors d’une capture. Il n'envoie aucun rapport sur Internet.
+Profiler ponctuel Minecraft **Forge 1.20.1 (47.4.23+), Java 17**, par EriniumGroup. Alpha privée de diagnostic, testée en client et serveur. Les limites de mesure restent explicites. EriPulse reste inactif en dehors d’une capture. Il n'envoie aucun rapport sur Internet.
 
 ## Français — démarrage rapide
 
@@ -18,8 +18,22 @@ Profiler ponctuel Minecraft **Forge 1.20.1 (47.4.23+), Java 17**, par EriniumGro
 4. Find the JSON in `eripulse-reports/` under the game/server directory. Open `tools/viewer/index.html` (or `viewer/index.html` in the ZIP), choose the report. No upload. Share the full JSON with an AI for analysis, not only the optional summary.
 5. Compare frame intervals, render work, server tick work, memory, GC, JFR and coverage. Missing data stays unavailable. Remove the mod at the next restart once the issue is resolved.
 
-## Validation / limitations
+## Couverture / Coverage
 
-- 14 unit tests and 2 native Forge GameTests passed. Integrated real client: 183 frame-interval and 183 scoped OpenGL timing samples; actual client system/OSHI data. Native server: world snapshots and deep JFR (1,120 events). Short R5 server captures ended before the asynchronous OS sample finished; the viewer explicitly shows this, not invented RAM or CPU data. Use a longer capture for these measurements.
-- OpenGL timings are render-event brackets, not overall GPU utilization. No per-mod GPU usage, authenticated dedicated multiplayer, comprehensive dependency/network ownership, or measured capture overhead claim yet. GameTests are not paced production TPS benchmarks. Thread stacks are sampled evidence; no exact function self time, inclusive attribution or causal diagnosis from a stack alone.
-- Viewer FR/EN, offline, local report import and summary export; actual R5 reports tested at 1440 and 390 px. Reports can contain stack/class names and diagnostic system information; inspect before sharing. Do not publish private reports.
+| Mesure / Metric | Capture | Limite / Limit |
+| --- | --- | --- |
+| FPS, frame time, 1% / 0.1% low | Client | Min. samples, not display refresh |
+| Tick work, dimension brackets, loaded world counts | Server | Wall time, not per-mod exclusive CPU |
+| JVM, heap, GC, thread CPU, sampled stacks | Both | Samples and overlapping durations are not additive |
+| JFR allocations, parks, sleep, file/socket events | Deep | Statistical weights; no payload, endpoint or file path |
+| Origin of declared mod archive classes | Deep | Candidate caller and ambiguity, not injection ownership |
+| System CPU, process CPU, RAM, disk and adapter inventory | Both | Asynchronous sample with timestamp; unavailable when unsupported |
+| OpenGL event timing | Client | Bracket GPU duration, not utilization percentage or per-mod GPU |
+| Packet object counts and uncompressed codec bytes | Both | Different observation boundaries; not actual wire bytes or latency |
+| Collector costs and drops | Both | Diagnostic overhead is not zero |
+
+### FR
+Les 23 tests unitaires et 3 GameTests de la suite unifiée ont réussi. La capture cliente native a observé 363 intervalles de frame et 363 brackets OpenGL ; le serveur a enregistré 145 observations par dimension (mode deep), 45 en standard, sans perte, ainsi que 1 301 événements JFR en deep. Le lecteur hors ligne a été vérifié sur rapports réels client/serveur à 1 440 et 390 px, y compris les dimensions, le réseau, les données absentes et les entrées invalides. Ces chiffres sont des observations de test, pas des performances garanties. Les résultats d'archive tierce, la charge réelle de modpack, l'authentification dédiée et les plateformes non testées doivent être distingués des mesures disponibles. Ne déduis pas un coût exclusif, un débit réseau filaire ou une utilisation GPU globale à partir de ces observations. Pour comparer avant/après, reproduis la même scène, durée et mode, et regarde couverture et coûts du collecteur. Le rapport contient potentiellement des noms de classe et des informations système : vérifie avant partage.
+
+### EN
+The unified suite passed 23 unit tests and 3 native GameTests. Native client capture observed 363 frame intervals and 363 OpenGL brackets; server capture recorded 145 observations per dimension in deep mode, 45 in standard, without loss, and 1,301 deep JFR events. The offline viewer was tested on real client/server reports at 1,440 and 390 px, including dimension and network panels, missing data and invalid inputs. These are test observations, not guaranteed performance. External archive qualification, a real modpack workload, authenticated dedicated multiplayer and untested platforms remain distinct from available measurements. Do not infer exclusive costs, wire bandwidth or global GPU utilization from these data. Compare the same scene, duration and mode before and after a fix; check coverage and collector costs. Reports may contain class names and system diagnostics: review before sharing.

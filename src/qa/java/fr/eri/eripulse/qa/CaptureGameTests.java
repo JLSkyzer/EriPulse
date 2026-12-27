@@ -37,12 +37,24 @@ public final class CaptureGameTests {
   var root=JsonParser.parseString(Files.readString(added.iterator().next())).getAsJsonObject();
   if(!root.get("side").getAsString().equals("SERVER")){h.fail("Wrong side");return;}
   long ticks=0;boolean main=false,world=false,system=false;
+  Map<String,Long> dimensionCounts=new TreeMap<>();long dimensionRejected=0,dimensionDropped=0;
   for(var sample:root.getAsJsonArray("samples")){
     var s=sample.getAsJsonObject();ticks+=s.getAsJsonObject("tickWork").get("count").getAsLong();
+    var dw=s.getAsJsonObject("dimensionTickEventWork");
+    if(dw==null||dw.get("dimensionLimit").getAsInt()!=32){h.fail("Missing dimension timing coverage");return;}
+    dimensionRejected+=dw.get("rejectedEntries").getAsLong();
+    for(var item:dw.getAsJsonArray("dimensions")){
+     var dim=item.getAsJsonObject();var timing=dim.getAsJsonObject("timing");String id=dim.get("dimension").getAsString();long count=timing.get("count").getAsLong();
+     dimensionDropped+=timing.get("dropped").getAsLong();
+     if(count<=0||timing.get("maxMs").isJsonNull()||timing.get("maxMs").getAsDouble()<0){h.fail("Invalid dimension timing: "+id);return;}
+     dimensionCounts.merge(id,count,Long::sum);
+    }
     if(s.has("world")&&!s.get("world").isJsonNull()&&s.getAsJsonObject("world").get("dimensionsObserved").getAsInt()>0)world=true;
     if(s.has("extendedSystem")&&s.getAsJsonObject("extendedSystem").has("status"))system=true;
     for(var thread:s.getAsJsonArray("threads")) if(thread.getAsJsonObject().get("role").getAsString().equals("SERVER_MAIN"))main=true;
   }
+  if(!"FORGE_LEVEL_EVENT_WINDOW_BOUNDED".equals(root.getAsJsonObject("coverage").get("dimensionTickEventWork").getAsString())||dimensionCounts.getOrDefault("minecraft:overworld",0L)<20||dimensionCounts.getOrDefault("minecraft:the_nether",0L)<20||dimensionCounts.getOrDefault("minecraft:the_end",0L)<20||dimensionDropped!=0){h.fail("Missing real per-dimension windows: "+dimensionCounts+" rejected="+dimensionRejected+" dropped="+dimensionDropped);return;}
+  fr.eri.eripulse.EriPulse.LOG.info("ERIPULSE_NATIVE_DIMENSION_TIMING dimensions={} rejected={} dropped={}",dimensionCounts,dimensionRejected,dimensionDropped);
   if(!world||!system){h.fail("Missing world/system coverage: "+world+" "+system);return;}
   fr.eri.eripulse.EriPulse.LOG.info("ERIPULSE_WORLD_SYSTEM_CAPTURE world={} system={}",world,system);
   if(ticks<20||!main){h.fail("Missing native ticks/server thread: "+ticks+" "+main);return;}

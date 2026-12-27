@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "fr.eri.eripulse.mixin",
+  "compatibilityLevel": "JAVA_16",
+  "refmap": "eripulse.refmap.json",
+  "mixins": ["ConnectionPacketMixin", "PacketEncoderMixin", "PacketDecoderMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

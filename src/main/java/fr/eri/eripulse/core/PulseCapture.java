@@ -27,6 +27,7 @@ public final class PulseCapture implements AutoCloseable {
     private final Instant utc = Instant.now();
     private final UUID id = UUID.randomUUID();
     private final LatencyWindow tick = new LatencyWindow(4096);
+    private final DimensionTiming dimensionTiming;
     private final LatencyWindow frame = new LatencyWindow(16384);
     private final FrameTailStats frameQuality;
     private final LatencyWindow render = new LatencyWindow(16384);
@@ -36,6 +37,7 @@ public final class PulseCapture implements AutoCloseable {
     private volatile WorldSnapshot worldSnapshot;
     private final java.util.concurrent.atomic.AtomicLong chunkLoads=new java.util.concurrent.atomic.AtomicLong(),chunkUnloads=new java.util.concurrent.atomic.AtomicLong(),entityJoins=new java.util.concurrent.atomic.AtomicLong(),entityLeaves=new java.util.concurrent.atomic.AtomicLong();
     private final AsyncSystemSampler systemSampler;
+    private final PacketCaptureRouter.Run networkRun;
 
         private static final AtomicBoolean DEEP_ACTIVE=new AtomicBoolean();
     private static final long SAMPLE_BYTE_BUDGET=32L*1024*1024;
@@ -50,6 +52,7 @@ public final class PulseCapture implements AutoCloseable {
     private boolean ownsPartial, writerBroken;
     private long sampleBytesUsed, sampleRowsDroppedForByteBudget;
     private int samplesWritten;
+    private long samplerEncodeNs,samplerWriteNs,samplerCpuNs,samplerCpuMeasuredRows;
     private long stackCharsRemaining=2_000_000;
     private volatile long stopRequestedNs;
     private final List<String> errors = new ArrayList<>();
@@ -57,6 +60,8 @@ public final class PulseCapture implements AutoCloseable {
     private final Map<Long,Long> previousCpu = new HashMap<>();
     private final Map<Long,Long> previousAlloc = new HashMap<>();
     private long lastSample = origin;
+    private long previousProcessCpu=-1,previousProcessCpuAt;
+    private int previousProcessorCount;
     private long previousFrame = 0;
     private volatile Path result;
     private volatile boolean finished;
@@ -69,6 +74,8 @@ public final class PulseCapture implements AutoCloseable {
         this.deepRequested=deepRequested;this.requestedSeconds=seconds;this.archiveSupplier=Objects.requireNonNull(archiveSupplier);
         this.side=side; this.directory=directory; this.logger=logger;
         frameQuality=side.equals("CLIENT")?new FrameTailStats():null;
+        dimensionTiming=side.equals("SERVER")?new DimensionTiming():null;
+        networkRun=PacketCaptureRouter.begin(PacketCaptureRouter.Side.valueOf(side),origin);
                 var worker=new ScheduledThreadPoolExecutor(1,r -> { Thread t=new Thread(r,"EriPulse-"+side); t.setDaemon(true); return t; });
         worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);worker.setRemoveOnCancelPolicy(true);
         executor=worker;
@@ -81,6 +88,8 @@ public final class PulseCapture implements AutoCloseable {
     public boolean finished() { return finished; }
     public Path result() { return result; }
     public void addTick(long duration) { if(active()) tick.add(duration); }
+    public void addDimensionTick(String id,long duration){if(active()&&dimensionTiming!=null)dimensionTiming.add(id,duration);}
+    public void unmatchedDimensionTick(){if(active()&&dimensionTiming!=null)dimensionTiming.unmatched();}
     public synchronized void frameStart(long now) {
         if(active() && previousFrame != 0 && now >= previousFrame){long ns=now-previousFrame;frame.add(ns);if(frameQuality!=null)frameQuality.add(ns);}
         previousFrame=now;
@@ -123,38 +132,70 @@ public final class PulseCapture implements AutoCloseable {
         for(int i=0;i<pairs.length;i+=2) m.put((String)pairs[i],pairs[i+1]);
         return m;
     }
-    private static Double load(double x) { return x>=0 && Double.isFinite(x) ? x : null; }
+    static Double processFraction(long cpu,long oldCpu,long at,long oldAt,int processors,int oldProcessors){
+        if(cpu<0||oldCpu<0||cpu<oldCpu||at<=oldAt||processors<=0||processors!=oldProcessors)return null;
+        double v=(cpu-oldCpu)/((double)(at-oldAt)*processors);
+        return Double.isFinite(v)&&v>=0&&v<=1?v:null;
+    }
+    static Double systemFraction(Object data){
+        if(!(data instanceof Map<?,?> m)||!(m.get("cpuOmitted") instanceof Number n)||n.intValue()!=0
+                ||!(m.get("logicalCpuBusyFractions") instanceof List<?> list)||list.isEmpty())return null;
+        double total=0;
+        for(Object value:list){if(!(value instanceof Number x))return null;double v=x.doubleValue();if(!Double.isFinite(v)||v<0||v>1)return null;total+=v;}
+        return total/list.size();
+    }
     private static Long delta(long current, Long previous) { return current>=0 && previous!=null && previous>=0 && current>=previous ? current-previous : null; }
     private void sample() throws IOException {
         if(writerBroken||writer==null||samplesWritten>=301) return;
         long now=System.nanoTime();
         long interval=now-lastSample;
+        long workerCpuBefore=threads.isCurrentThreadCpuTimeSupported()&&threads.isThreadCpuTimeEnabled()?threads.getCurrentThreadCpuTime():-1;
         var mem=ManagementFactory.getMemoryMXBean();
         var os=ManagementFactory.getOperatingSystemMXBean();
-        Map<String,Object> osData=row("processors",os.getAvailableProcessors());
+        int processors=os.getAvailableProcessors();
+        Map<String,Object> osData=row("processors",processors);
+        Map<String,Object> extendedSystem=extendedSystem(now);
+        long processCounterDone=System.nanoTime(), memoryDone=processCounterDone;
         if(os instanceof OperatingSystemMXBean ext) {
-            osData.put("processCpuFraction",load(ext.getProcessCpuLoad()));
-            osData.put("systemCpuFraction",load(ext.getCpuLoad()));
-            osData.put("processCpuNs",ext.getProcessCpuTime()>=0 ? ext.getProcessCpuTime():null);
-            osData.put("totalPhysicalBytes",ext.getTotalMemorySize()>=0?ext.getTotalMemorySize():null);
-            osData.put("freePhysicalBytes",ext.getFreeMemorySize()>=0?ext.getFreeMemorySize():null);
+            long cpuTime=ext.getProcessCpuTime(),cpuAt=System.nanoTime();
+            osData.put("processCpuFraction",processFraction(cpuTime,previousProcessCpu,cpuAt,previousProcessCpuAt,processors,previousProcessorCount));
+            osData.put("processCpuFractionSource","PROCESS_CPU_NS_DELTA_DIVIDED_BY_WALL_AND_AVAILABLE_PROCESSORS");
+            osData.put("processCpuIntervalMs",previousProcessCpuAt>0?(cpuAt-previousProcessCpuAt)/1e6:null);
+            osData.put("processCpuNs",cpuTime>=0?cpuTime:null);
+            previousProcessCpu=cpuTime;previousProcessCpuAt=cpuAt;previousProcessorCount=processors;
+            processCounterDone=System.nanoTime();
+            long total=ext.getTotalMemorySize(),free=ext.getFreeMemorySize();
+            osData.put("totalPhysicalBytes",total>=0?total:null);osData.put("freePhysicalBytes",free>=0?free:null);
+            memoryDone=System.nanoTime();
         }
+        osData.put("systemCpuFraction",systemFraction(extendedSystem.get("data")));
+        osData.put("systemCpuFractionSource","OSHI_COMPLETE_LOGICAL_CPU_MEAN");
+        osData.put("systemCpuSampleAtMs",extendedSystem.get("sampleAtMs"));
+        osData.put("systemCpuSampleSequence",extendedSystem.get("sampleSequence"));
+        long osDone=System.nanoTime();
         List<Map<String,Object>> gc=new ArrayList<>();
         for(var bean:ManagementFactory.getGarbageCollectorMXBeans())
             gc.add(row("name",bean.getName(),"countTotal",bean.getCollectionCount(),"timeMsTotal",bean.getCollectionTime()));
         long[] all=threads.getAllThreadIds();
         // Hard cap on stack retrieval; report truncation. No config setter changes other profilers.
         long[] ids=Arrays.copyOf(all, Math.min(256,all.length));
+        long idsDone=System.nanoTime();
         ThreadInfo[] infos=threads.getThreadInfo(ids,24);
+        long infosDone=System.nanoTime();
         List<Map<String,Object>> threadRows=new ArrayList<>();
         Map<Long,Long> nextCpu=new HashMap<>(), nextAlloc=new HashMap<>();
         boolean cpu=threads.isThreadCpuTimeSupported() && threads.isThreadCpuTimeEnabled();
         com.sun.management.ThreadMXBean extended=threads instanceof com.sun.management.ThreadMXBean e ? e:null;
         boolean alloc=extended!=null && extended.isThreadAllocatedMemorySupported() && extended.isThreadAllocatedMemoryEnabled();
-        for(ThreadInfo info:infos) {
+        // HotSpot bulk methods preserve the same per-thread counters without repeated MXBean calls.
+        long[] cpuValues=cpu&&extended!=null?extended.getThreadCpuTime(ids):null;
+        long[] allocValues=alloc?extended.getThreadAllocatedBytes(ids):null;
+        long countersDone=System.nanoTime();
+        for(int i=0;i<infos.length;i++) {
+            ThreadInfo info=infos[i];
             if(info==null) continue;
             long tid=info.getThreadId();
-            long c=cpu?threads.getThreadCpuTime(tid):-1, a=alloc?extended.getThreadAllocatedBytes(tid):-1;
+            long c=cpu?(cpuValues==null?threads.getThreadCpuTime(tid):cpuValues[i]):-1, a=alloc?allocValues[i]:-1;
             nextCpu.put(tid,c); nextAlloc.put(tid,a);
             List<String> stack=new ArrayList<>();
                         int omittedFrames=0;
@@ -169,22 +210,30 @@ public final class PulseCapture implements AutoCloseable {
                 "allocatedDeltaBytes",delta(a,previousAlloc.get(tid)),"stackSample",stack,"stackFramesOmitted",omittedFrames));
         }
         previousCpu.clear(); previousCpu.putAll(nextCpu); previousAlloc.clear(); previousAlloc.putAll(nextAlloc);
+        long rowsDone=System.nanoTime();
         Map<String,Object> observation=row("atMs",(now-origin)/1e6,"intervalMs",interval/1e6,"system",osData,
             "heapUsedBytes",mem.getHeapMemoryUsage().getUsed(),"heapCommittedBytes",mem.getHeapMemoryUsage().getCommitted(),
             "heapMaxBytes",mem.getHeapMemoryUsage().getMax(),"nonHeapUsedBytes",mem.getNonHeapMemoryUsage().getUsed(),
-            "gc",gc,"tickWork",tick.drain(),"frameInterval",frame.drain(),"renderEventWork",render.drain(),
+            "gc",gc,"tickWork",tick.drain(),"dimensionTickEventWork",dimensionTiming==null?null:dimensionTiming.drain(),"frameInterval",frame.drain(),"renderEventWork",render.drain(),
             "gpuEventWork",gpu.drain(),"gpuStatus",gpuStatus,"gpuCounters",gpuCounters,
             "world",worldSnapshot,"worldEventsTotal",row("chunkLoad",chunkLoads.get(),"chunkUnload",chunkUnloads.get(),"entityJoin",entityJoins.get(),"entityLeave",entityLeaves.get()),
-            "extendedSystem",extendedSystem(now),
+            "extendedSystem",extendedSystem,
             "threadCount",all.length,"omittedThreads",all.length-ids.length,"threadCpuAvailable",cpu,"threadAllocationAvailable",alloc,
-            "threads",threadRows,"collectorWorkMs",(System.nanoTime()-now)/1e6);
+            "threads",threadRows,"collectorWorkMs",(System.nanoTime()-now)/1e6,
+            "collectorStagesMs",row("osMxBean",(osDone-now)/1e6,"processCounter",(processCounterDone-now)/1e6,"physicalMemory",(memoryDone-processCounterDone)/1e6,"gcAndIds",(idsDone-osDone)/1e6,
+                "threadInfo",(infosDone-idsDone)/1e6,"threadCounters",(countersDone-infosDone)/1e6,
+                "threadRows",(rowsDone-countersDone)/1e6));
+        long encodeBegin=System.nanoTime();
         String encoded=JSON.toJson(observation);long bytes=encoded.getBytes(StandardCharsets.UTF_8).length;
+        long encodeEnd=System.nanoTime(); samplerEncodeNs+=encodeEnd-encodeBegin;
         if(sampleBytesUsed+bytes>SAMPLE_BYTE_BUDGET){sampleRowsDroppedForByteBudget++;}else{writer.jsonValue(encoded);sampleBytesUsed+=bytes;samplesWritten++;}
+        samplerWriteNs+=System.nanoTime()-encodeEnd;
+        if(workerCpuBefore>=0){long after=threads.getCurrentThreadCpuTime();if(after>=workerCpuBefore){samplerCpuNs+=after-workerCpuBefore;samplerCpuMeasuredRows++;}}
         lastSample=now;
     }
     @Override public void close() {
         if(!stopping.compareAndSet(false,true)) return;
-        stopRequestedNs=System.nanoTime();systemSampler.close();
+        stopRequestedNs=System.nanoTime();systemSampler.close();PacketCaptureRouter.detach(networkRun);
         executor.execute(() -> {
             try {
                 sample();
@@ -197,19 +246,23 @@ public final class PulseCapture implements AutoCloseable {
                 writer.endArray();writer.name("durationMs").value((stopRequestedNs-origin)/1e6);
                 writer.name("exportStartedAtMs").value((System.nanoTime()-origin)/1e6);
                 writer.name("frameQuality"); if(frameQuality==null)writer.nullValue();else JSON.toJson(frameQuality.snapshot(),FrameTailStats.Summary.class,writer);
+                writer.name("samplerCosts");JSON.toJson(row("encodeWallNsTotal",samplerEncodeNs,"writeWallNsTotal",samplerWriteNs,"samplerThreadCpuNsTotal",samplerCpuMeasuredRows>0?samplerCpuNs:null,"samplerCpuMeasuredRows",samplerCpuMeasuredRows),Map.class,writer);
                 writer.name("sampleCount").value(samplesWritten);writer.name("sampleByteBudget").value(SAMPLE_BYTE_BUDGET);
                 writer.name("sampleRowsDroppedForByteBudget").value(sampleRowsDroppedForByteBudget);
                 writer.name("stackCharacterBudgetRemaining").value(stackCharsRemaining);
                 writer.name("coverage");JSON.toJson(row("process","CAPTURED","threadStack","SAMPLED_1HZ_BOUNDED","threadAttribution",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_DECLARED_ARCHIVE_CLASS_EVIDENCE":"NOT_ENABLED",
-                    "gpu",gpuStatus,"network",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_SOCKET_EVENTS_ONLY":"NOT_ENABLED","world",worldSnapshot==null?"NOT_ENABLED_OR_NO_SNAPSHOT":"BOUNDED_SERVER_THREAD_SNAPSHOT","extendedSystem",systemSampler.observation(origin).get("status"),"jfr",deepReport==null?"NOT_ENABLED":deepReport.get("status"),
-                    "tickWork",side.equals("SERVER")?"FORGE_EVENT_WINDOW":"NOT_ENABLED","frameInterval",side.equals("CLIENT")?"FORGE_RENDER_START_INTERVAL":"NOT_ENABLED"),Map.class,writer);
-                writer.name("notes");JSON.toJson(List.of("CPU fractions are 0..1. Thread CPU/allocation are counter deltas, not attributed to the sampled stack.",
+                    "gpu",gpuStatus,"network",networkRun==null?"UNAVAILABLE_SIDE_BUSY":"BOUNDED_OBJECT_AND_CODEC_OBSERVATIONS","world",worldSnapshot==null?"NOT_ENABLED_OR_NO_SNAPSHOT":"BOUNDED_SERVER_THREAD_SNAPSHOT","extendedSystem",systemSampler.observation(origin).get("status"),"jfr",deepReport==null?"NOT_ENABLED":deepReport.get("status"),
+                    "tickWork",side.equals("SERVER")?"FORGE_EVENT_WINDOW":"NOT_ENABLED","dimensionTickEventWork",dimensionTiming==null?"NOT_ENABLED":"FORGE_LEVEL_EVENT_WINDOW_BOUNDED","frameInterval",side.equals("CLIENT")?"FORGE_RENDER_START_INTERVAL":"NOT_ENABLED"),Map.class,writer);
+                writer.name("notes");JSON.toJson(List.of("CPU fractions are 0..1; process CPU uses counter delta per available processor; system CPU is the complete asynchronous OSHI logical CPU mean with its own timestamp, not a new value at every window. Thread CPU/allocation deltas are not attributed to the sampled stack.",
                     "Wall-clock stack sampling is sparse and not a CPU call graph.","Integrated client/server share process resource metrics; do not sum them.",
-                    "Tick/render values cover Forge event windows, not the complete native GPU or loop.","Unavailable metrics are null or explicitly flagged; omittedThreads exposes thread cap.","GPU timestamp pairs cover only render event boundaries; pending results at stop may be discarded, not driver-wide utilization.","World snapshot counts are bounded and event counters are observed event counts, not a loaded-world census. OSHI process IO is not physical disk throughput."),List.class,writer);
-                writer.name("notesFr");JSON.toJson(List.of("CPU : fraction de 0 à 1. Les deltas CPU/allocations par thread ne sont pas attribués à la pile échantillonnée.",
+                    "Tick/render values cover Forge event windows, not the complete native GPU or loop.","Dimension work is measured only between observed logical-server LevelTickEvent START and END; a bracket belongs to the window in which it finishes. Not exclusive CPU time or a complete level loop; do not add it to parent tick work. A capture ending mid-bracket omits that unfinished observation; invalid/mismatched/overflow entries are counted when observed.","Unavailable metrics are null or explicitly flagged; omittedThreads exposes thread cap.","GPU timestamp pairs cover only render event boundaries; pending results at stop may be discarded, not driver-wide utilization.","World snapshot counts are bounded and event counters are observed event counts, not a loaded-world census. OSHI process IO is not physical disk throughput."),List.class,writer);
+                writer.name("notesFr");JSON.toJson(List.of("CPU : fraction de 0 à 1 ; processus = delta du compteur par processeur disponible ; système = moyenne des cœurs logiques OSHI asynchrone complète, avec horodatage distinct. Les deltas par thread ne sont pas attribués à la pile échantillonnée.",
                     "Les piles espacées ne sont pas un graphe CPU.","Le client et le serveur intégré partagent le processus : ne pas additionner leurs ressources.",
-                    "Les durées tick/rendu couvrent la fenêtre d'événement Forge, pas la boucle entière ni le GPU.","Les données indisponibles sont nulles ou signalées ; omittedThreads décrit le plafond de threads.","Les timestamps GPU couvrent la fenêtre d’événement rendu ; les requêtes en vol à l’arrêt peuvent être abandonnées. Pas une mesure de charge GPU globale.","Le monde est échantillonné et borné ; les événements sont des compteurs observés, pas un recensement. Les E/S processus OSHI ne sont pas un débit disque physique."),List.class,writer);
+                    "Les durées tick/rendu couvrent la fenêtre d'événement Forge, pas la boucle entière ni le GPU.","Le travail par dimension est mesuré entre les événements LevelTickEvent START et END du serveur logique et attribué à la fenêtre de fin. Ni temps CPU exclusif ni boucle de niveau complète ; ne pas l’ajouter au tick parent. Une observation inachevée à l’arrêt est omise ; les entrées invalides, non appariées ou excédentaires observées sont comptées.","Les données indisponibles sont nulles ou signalées ; omittedThreads décrit le plafond de threads.","Les timestamps GPU couvrent la fenêtre d’événement rendu ; les requêtes en vol à l’arrêt peuvent être abandonnées. Pas une mesure de charge GPU globale.","Le monde est échantillonné et borné ; les événements sont des compteurs observés, pas un recensement. Les E/S processus OSHI ne sont pas un débit disque physique."),List.class,writer);
                 writer.name("errors");JSON.toJson(errors,List.class,writer);
+                writer.name("network");JSON.toJson(row("status",networkRun==null?"UNAVAILABLE_SIDE_BUSY":"BOUNDED_OBJECT_AND_CODEC_OBSERVATIONS",
+                    "wireBytes","UNAVAILABLE","objectSemantics","CONNECTION_METHOD_ENTRIES_NOT_DELIVERY","codecSemantics","SUCCESSFUL_UNCOMPRESSED_PACKET_ID_AND_BODY_BYTES_NOT_WIRE",
+                    "snapshot",PacketCaptureRouter.end(networkRun)),Map.class,writer);
                 writer.name("deep");if(deepReport==null)writer.nullValue();else JSON.toJson(deepReport,Map.class,writer);
                 writer.endObject();writer.close();writer=null;
                 try { Files.move(partial,destination,StandardCopyOption.ATOMIC_MOVE); }
