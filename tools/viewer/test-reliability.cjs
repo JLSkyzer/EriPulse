@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict');
+const R=require('./reliability.js'), C=require('./comparison.js');
+const good={schema:1,scope:'HEURISTIC_QUALITY_FLAGS_NOT_CAUSAL_ATTRIBUTION',status:'CAUTION',warnings:['LOW_AVAILABLE_PHYSICAL_MEMORY','POSSIBLE_HIGH_NON_JVM_CPU_ACTIVITY'],sampleWindows:4,memoryWindows:4,lowMemoryWindows:2,zeroMemoryWindows:1,minAvailableBytes:0,comparableOsCpuWindows:2,possibleOtherBusyWindows:2,maxConsecutivePossibleOtherBusyWindows:2,maxEstimatedNonJvmBusyFraction:.85,omittedThreadObservations:8,omittedStackFrames:12,latencyDrops:4,sampleRowsDropped:0,collectorErrors:1};
+R.validate(good);R.validate(undefined);R.validate(null);
+R.validate({...good,agentPartialProbeWallFraction:.2,warnings:[...good.warnings,'AGENT_PROBE_COST_HIGH']});R.validate({...good,agentPartialProbeWallFraction:null});assert.throws(()=>R.validate({...good,agentPartialProbeWallFraction:.2}));assert.throws(()=>R.validate({...good,agentPartialProbeWallFraction:-.1}));
+for(const bad of [{...good,zeroMemoryWindows:3},{...good,comparableOsCpuWindows:5},{...good,maxEstimatedNonJvmBusyFraction:1.1},{...good,warnings:['not allowed']},{...good,warnings:[]},{...good,minAvailableBytes:null},{...good,status:'NO_CONFIGURED_WARNING_OBSERVED'},{...good,collectorErrors:-1}])assert.throws(()=>R.validate(bad));
+const unknown={...good,status:'INSUFFICIENT_SYSTEM_EVIDENCE',warnings:[],memoryWindows:0,lowMemoryWindows:0,zeroMemoryWindows:0,minAvailableBytes:null,comparableOsCpuWindows:0,possibleOtherBusyWindows:0,maxConsecutivePossibleOtherBusyWindows:0,maxEstimatedNonJvmBusyFraction:null};R.validate(unknown);
+const a={id:'a',side:'CLIENT',mode:'DEEP',durationMs:1000,samples:[],reliability:good};const b={...a,id:'b',reliability:unknown};assert(C.compare(a,b).warnings.includes('reliability'));
+console.log('ERIPULSE_RELIABILITY_READER_UNIT_PASS');

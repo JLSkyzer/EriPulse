@@ -23,7 +23,7 @@ import java.util.*;
 /** QA only: isolated actual integrated client, real client command, no remote server/auth bypass. */
 @Mod.EventBusSubscriber(modid="eripulse",value=Dist.CLIENT)
 public final class ClientCaptureProbe {
- private static final boolean ENABLED=Boolean.getBoolean("eripulse.clientProbe");
+ private static final boolean ENABLED=Boolean.getBoolean("eripulse.clientProbe"),OVERLAY=Boolean.getBoolean("eripulse.overlayProbe");
  private static final long BOOT=System.nanoTime();
  private static long ready, started, stopAt, nextDiagnostic;
  private static boolean created,done,requested,stopRequested,qaContinueClicked;
@@ -36,7 +36,7 @@ public final class ClientCaptureProbe {
   try{
    require(now-BOOT<180_000_000_000L,"client probe deadline");
    if(!created){
-    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals("client-qa-unified-20261227-r1"),"unexpected QA profile");
+    require(mc.gameDirectory.toPath().toAbsolutePath().normalize().getFileName().toString().equals(OVERLAY?"client-qa-overlay-20261228-r1":"client-qa-unified-20261227-r1"),"unexpected QA profile");
     if(mc.getOverlay()==null&&mc.screen instanceof AccessibilityOnboardingScreen screen&&!qaContinueClicked){
      require(mc.level==null&&mc.player==null,"unexpected world at accessibility screen");
      var choices=screen.children().stream().filter(x->x instanceof Button b&&b.active&&b.visible&&b.getMessage().equals(CommonComponents.GUI_CONTINUE)).map(x->(Button)x).toList();
@@ -63,7 +63,7 @@ public final class ClientCaptureProbe {
    if(ready==0){ready=now;return;}
    if(now-ready<5_000_000_000L)return;
    if(!requested){
-    require(ClientCommandHandler.runCommand("eripulsec start 20"),"client command not handled");
+    require(ClientCommandHandler.runCommand(OVERLAY?"eripulsec deep 20":"eripulsec start 20"),"client command not handled");
     require(mc.getConnection()!=null&&mc.getConnection().getConnection().isMemoryConnection(),"not local memory channel");
     mc.getConnection().send(new net.minecraft.network.protocol.game.ServerboundSwingPacket(net.minecraft.world.InteractionHand.MAIN_HAND));
     requested=true;started=now;return;
@@ -78,6 +78,19 @@ public final class ClientCaptureProbe {
    require(added.size()==1,"unexpected reports");
    var root=JsonParser.parseString(Files.readString(added.iterator().next())).getAsJsonObject();
    require(root.get("side").getAsString().equals("CLIENT"),"wrong side");
+   if(OVERLAY){
+      var stages=root.getAsJsonObject("renderStages");var attribution=stages.getAsJsonObject("overlayAttribution");
+      boolean named=false,lambda=false,namespace=false,actualGpu=false;
+      for(var entry:attribution.getAsJsonArray("overlays")){
+        var o=entry.getAsJsonObject();String label=o.get("label").getAsString();if(!label.startsWith("overlay_id:eripulse:qa_"))continue;
+        String kind=o.get("sourceKind").getAsString();named|=label.endsWith("qa_named")&&kind.equals("OBSERVED_CLASS");
+        lambda|=label.endsWith("qa_lambda")&&kind.equals("LAMBDA_ENCLOSING_CLASS");
+        namespace|=o.get("declaredNamespace").getAsString().equals("eripulse");
+      }
+      for(var entry:stages.getAsJsonArray("rows")){var row=entry.getAsJsonObject();if(row.get("label").getAsString().startsWith("overlay_id:eripulse:qa_")){require(row.get("wallCount").getAsLong()>0&&row.get("cpuCount").getAsLong()>0,"QA overlay CPU not observed");actualGpu|=row.get("gpuCount").getAsLong()>0;}}
+      require(named&&lambda&&namespace&&actualGpu,"QA overlay attribution/GPU missing");
+      EriPulse.LOG.info("ERIPULSE_OVERLAY_ATTRIBUTION_PASS rows={} groups={}",attribution.getAsJsonArray("overlays").size(),attribution.getAsJsonArray("groups").size());
+   }
    long frames=0,render=0,ticks=0,gpu=0;boolean renderThread=false;String gpuStatus=root.getAsJsonObject("coverage").get("gpu").getAsString();
    for(var sample:root.getAsJsonArray("samples")){
     var s=sample.getAsJsonObject();frames+=s.getAsJsonObject("frameInterval").get("count").getAsLong();

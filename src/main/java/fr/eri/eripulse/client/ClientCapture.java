@@ -10,7 +10,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod.EventBusSubscriber(modid="eripulse",value=Dist.CLIENT,bus=Mod.EventBusSubscriber.Bus.FORGE)
 public final class ClientCapture {
  private static final EriPulse.Control CONTROL=new EriPulse.Control("CLIENT");
- private static long renderStart;
+ private static long renderStart,lastContextNs;private static PulseCapture contextOwner;
  private static PulseCapture owner,gpuOwner;
  private static OpenGlGpuProbe gpu;
  private static boolean gpuAttempted;
@@ -25,8 +25,9 @@ public final class ClientCapture {
 
  @SubscribeEvent public static void commands(RegisterClientCommandsEvent e){EriPulse.register(e.getDispatcher(),"eripulsec",CONTROL,false);}
  @SubscribeEvent public static void render(TickEvent.RenderTickEvent e){
-  if(e.phase==TickEvent.Phase.START){owner=CONTROL.current();if(owner!=null){renderStart=System.nanoTime();owner.frameStart(renderStart);}gpuStart(owner);}
-  else if(owner!=null){gpuEnd(owner);owner.addRender(System.nanoTime()-renderStart);owner=null;}
+  if(e.phase==TickEvent.Phase.START){owner=CONTROL.current();if(owner!=null){owner.observeMainThread();renderStart=System.nanoTime();owner.frameStart(renderStart);}gpuStart(owner);RenderBoundaryProbe.frameStart(owner);}
+  else if(owner!=null){RenderBoundaryProbe.frameEnd();gpuEnd(owner);owner.addRender(System.nanoTime()-renderStart);owner=null;}
  }
- @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut e){CONTROL.stop();}
+ @SubscribeEvent public static void clientTick(TickEvent.ClientTickEvent e){if(e.phase!=TickEvent.Phase.START)return;fr.eri.eripulse.core.WorkTimingBrackets.clearThread();var c=CONTROL.current();if(c==null){contextOwner=null;return;}long now=System.nanoTime();if(contextOwner==c&&now-lastContextNs<1_000_000_000L)return;contextOwner=c;lastContextNs=now;var o=net.minecraft.client.Minecraft.getInstance().options;c.contextSettings(java.util.Map.of("renderDistance",o.renderDistance().get(),"simulationDistance",o.simulationDistance().get(),"maxFps",o.framerateLimit().get(),"vsync",o.enableVsync().get(),"particles",o.particles().get().name(),"graphicsMode",o.graphicsMode().get().name(),"entityDistanceScaling",o.entityDistanceScaling().get(),"biomeBlendRadius",o.biomeBlendRadius().get(),"mipmapLevels",o.mipmapLevels().get()));}
+ @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut e){fr.eri.eripulse.core.WorkTimingBrackets.clearThread();CONTROL.stop();}
 }

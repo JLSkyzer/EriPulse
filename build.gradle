@@ -4,7 +4,7 @@ plugins {
     id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
 }
 group = 'fr.eri'
-version = '0.1.0-alpha.2'
+version = '0.1.0-alpha.3'
 base { archivesName = 'eripulse-forge-1.20.1' }
 java { toolchain.languageVersion = JavaLanguageVersion.of(17); withSourcesJar() }
 sourceSets { qa }
@@ -14,9 +14,9 @@ minecraft {
     copyIdeResources = true
     runs {
         configureEach { property 'forge.logging.console.level', 'info'; mods { eripulse { source sourceSets.main; source sourceSets.qa } } }
-        client { workingDirectory project.file(project.hasProperty('eripulseClientProbe') ? 'run/client-qa-unified-20261227-r1' : 'run/client'); if (project.hasProperty('eripulseClientProbe')) { property 'eripulse.clientProbe','true'; args '--width','1280','--height','720' } }
+        client { workingDirectory project.file(project.hasProperty('eripulseOverlayProbe') ? 'run/client-qa-overlay-20261228-r1' : project.hasProperty('eripulseClientProbe') ? 'run/client-qa-unified-20261227-r1' : 'run/client'); if (project.hasProperty('eripulseOverlayProbe')) { property 'eripulse.overlayProbe','true' }; if (project.hasProperty('eripulseClientProbe')) { property 'eripulse.clientProbe','true'; args '--width','1280','--height','720' } }
         server { workingDirectory project.file('run/server'); args '--nogui' }
-        gameTestServer { workingDirectory project.file('run/gametest'); property 'forge.enabledGameTestNamespaces', 'eripulse' }
+        gameTestServer { workingDirectory project.file(project.hasProperty('eripulseQaAgentServer') ? 'run/gametest-agent-20261228-r1' : 'run/gametest'); property 'forge.enabledGameTestNamespaces', 'eripulse'; if(project.hasProperty('eripulseQaAgentServer')) { property 'eripulse.qaAgentServer','true'; jvmArg '-javaagent:' + project.file('build/instrumentation/eripulse-mixin-agent.jar').absolutePath } }
     }
 }
 repositories { mavenCentral(); maven { url = 'https://repo.spongepowered.org/repository/maven-public/' } }
@@ -37,3 +37,86 @@ tasks.named('processResources', ProcessResources).configure {
 }
 tasks.named('jar', Jar).configure { manifest.attributes('MixinConfigs': 'eripulse.mixins.json'); finalizedBy 'reobfJar' }
 tasks.withType(AbstractArchiveTask).configureEach { preserveFileTimestamps = false; reproducibleFileOrder = true }
+
+// Derive only unambiguous method-ID/name pairs from ForgeGradle's actual official SRG-to-MCP output.
+// This is not a copy of the complete mapping file: no classes, fields, owners or descriptors are distributed.
+def srgToOfficial = layout.buildDirectory.file('createSrgToMcp/output.srg')
+def methodNameResource = layout.buildDirectory.file('generated/eripulse-names/eripulse/mojang-method-names.tsv')
+def generateMethodNames = tasks.register('generateEriPulseMethodNames') {
+    dependsOn 'createSrgToMcp'
+    inputs.file(srgToOfficial)
+    outputs.file(methodNameResource)
+    doLast {
+        def names = new TreeMap<String,String>()
+        def conflicts = new HashSet<String>()
+        srgToOfficial.get().asFile.eachLine('UTF-8') { line ->
+            if (line.startsWith('MD: ')) {
+                def p = line.split('\\s+')
+                if (p.length == 5) {
+                    def id = p[1].substring(p[1].lastIndexOf('/') + 1)
+                    def name = p[3].substring(p[3].lastIndexOf('/') + 1)
+                    if ((id ==~ /m_[0-9]+_/) && (name ==~ /[A-Za-z_$][A-Za-z0-9_$]*/) && id != name && p[2] == p[4]) {
+                        if (names.containsKey(id) && names.get(id) != name) conflicts.add(id)
+                        else names.put(id,name)
+                    }
+                }
+            }
+        }
+        conflicts.each { names.remove(it) }
+        if (names.size() < 1000 || names.size() > 120000 || names.get('m_215668_') != 'getRange') throw new GradleException('Unexpected Forge 1.20.1 official method mapping')
+        def out = methodNameResource.get().asFile
+        out.parentFile.mkdirs()
+        out.withWriter('UTF-8') { w ->
+            w.write('# eripulse Forge 1.20.1 SRG method id consensus (derived)\n')
+            names.each { id,name -> w.write(id+'\t'+name+'\n') }
+        }
+        logger.lifecycle("EriPulse derived method names: ${names.size()}, conflicts omitted: ${conflicts.size()}")
+    }
+}
+tasks.named('processResources', ProcessResources).configure {
+    dependsOn generateMethodNames
+    from(layout.buildDirectory.dir('generated/eripulse-names'))
+}
+
+// Optional Java 17 launch instrumentation; separate artifacts, never included in the Forge mod JAR.
+sourceSets { pulseAgent; pulseBridge; pulseShade }
+dependencies { testImplementation sourceSets.pulseBridge.output }
+dependencies {
+    pulseAgentImplementation 'org.ow2.asm:asm:9.9.1'
+    pulseAgentImplementation 'org.ow2.asm:asm-tree:9.9.1'
+    pulseShadeImplementation 'org.ow2.asm:asm:9.9.1'
+    pulseShadeImplementation 'org.ow2.asm:asm-commons:9.9.1'
+}
+// Artifact identity is pinned independently of dependency cache/location.
+def agentAsmPins = ['asm-9.9.1.jar':'6F3828A215C920059A5EFA2FB55C233D6C54EC5CADCA99CE1B1BDD10077C7DDD', 'asm-tree-9.9.1.jar':'0F3555096B720B820BBACAB0B515589BEE0200BEE099BDA14C561738AE837BA1', 'asm-commons-9.9.1.jar':'C2319E014CE7199F2B7F7D56D6BB991863168C3F4B6CD6C9F542A4937EF7EF88']
+def agentBridgeJar = tasks.register('pulseBridgeJar', Jar) {
+    dependsOn tasks.named('pulseBridgeClasses')
+    archiveFileName = 'eripulse-mixin-bridge.jar'
+    destinationDirectory = layout.buildDirectory.dir('instrumentation')
+    from sourceSets.pulseBridge.output
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+def pulseAgentOutput = layout.buildDirectory.file('instrumentation/eripulse-mixin-agent.jar')
+def asmLicense = layout.projectDirectory.file('licenses/ASM-LICENSE.txt')
+def agentJar = tasks.register('pulseAgentJar', JavaExec) {
+    dependsOn tasks.named('pulseAgentClasses'), tasks.named('pulseShadeClasses'), agentBridgeJar
+    classpath = sourceSets.pulseShade.runtimeClasspath
+    mainClass = 'ShadeAgent'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+    inputs.files(sourceSets.pulseAgent.output.classesDirs, configurations.pulseAgentRuntimeClasspath, configurations.pulseShadeRuntimeClasspath)
+    inputs.file(asmLicense)
+    outputs.file(pulseAgentOutput)
+    doFirst {
+        def runtime = (configurations.pulseAgentRuntimeClasspath.files + configurations.pulseShadeRuntimeClasspath.files).findAll { agentAsmPins.containsKey(it.name) }
+        if (runtime*.name.toSet() != agentAsmPins.keySet()) throw new GradleException('Missing pinned ASM artifacts')
+        runtime.each { f ->
+            def actual = java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString().toUpperCase(java.util.Locale.ROOT)
+            if (actual != agentAsmPins[f.name]) throw new GradleException("Unexpected ASM artifact: ${f.name}")
+        }
+        def core = runtime.find { it.name == 'asm-9.9.1.jar' }
+        def tree = runtime.find { it.name == 'asm-tree-9.9.1.jar' }
+        args = [sourceSets.pulseAgent.output.classesDirs.singleFile.absolutePath, pulseAgentOutput.get().asFile.absolutePath, asmLicense.asFile.absolutePath, core.absolutePath, tree.absolutePath]
+    }
+}
+tasks.named('assemble') { dependsOn agentJar }

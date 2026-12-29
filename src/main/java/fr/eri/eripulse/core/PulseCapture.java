@@ -18,6 +18,7 @@ import java.io.IOException;
 /** Process and logical-side measurements. No network, heap dump, or global JVM configuration mutation. */
 public final class PulseCapture implements AutoCloseable {
     private static final Gson JSON = new GsonBuilder().serializeNulls().setPrettyPrinting().create();
+    private final CaptureReliability reliability=new CaptureReliability();
     private final String side;
     private final Path directory;
     private final Consumer<String> logger;
@@ -27,6 +28,8 @@ public final class PulseCapture implements AutoCloseable {
     private final Instant utc = Instant.now();
     private final UUID id = UUID.randomUUID();
     private final LatencyWindow tick = new LatencyWindow(4096);
+    private final WorstEventEvidence worstEvents;
+    private final CaptureContext context=new CaptureContext();
     private final DimensionTiming dimensionTiming;
     private final LatencyWindow frame = new LatencyWindow(16384);
     private final FrameTailStats frameQuality;
@@ -37,11 +40,15 @@ public final class PulseCapture implements AutoCloseable {
     private volatile WorldSnapshot worldSnapshot;
     private final java.util.concurrent.atomic.AtomicLong chunkLoads=new java.util.concurrent.atomic.AtomicLong(),chunkUnloads=new java.util.concurrent.atomic.AtomicLong(),entityJoins=new java.util.concurrent.atomic.AtomicLong(),entityLeaves=new java.util.concurrent.atomic.AtomicLong();
     private final AsyncSystemSampler systemSampler;
+    private final MainThreadSampler mainThreadSampler;
     private final PacketCaptureRouter.Run networkRun;
+    private final WorkTimingRouter.Run workTimingRun;
+    private final AgentCaptureBridge agentBridge;
+    private final RenderStageStats renderStageStats;
 
         private static final AtomicBoolean DEEP_ACTIVE=new AtomicBoolean();
     private static final long SAMPLE_BYTE_BUDGET=32L*1024*1024;
-    private final boolean deepRequested;
+    private final boolean deepRequested,heapRequested;
     private final int requestedSeconds;
     private final Supplier<List<ModOriginIndex.Archive>> archiveSupplier;
     private DeepRecording deep;
@@ -70,17 +77,24 @@ public final class PulseCapture implements AutoCloseable {
     public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger) {
                 this(side,directory,seconds,logger,false,List::of);
     }
-    public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger, boolean deepRequested, Supplier<List<ModOriginIndex.Archive>> archiveSupplier) {
+    public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger, boolean deepRequested, Supplier<List<ModOriginIndex.Archive>> archiveSupplier) {this(side,directory,seconds,logger,deepRequested,archiveSupplier,false);}
+    public PulseCapture(String side, Path directory, int seconds, Consumer<String> logger, boolean deepRequested, Supplier<List<ModOriginIndex.Archive>> archiveSupplier, boolean heapRequested) {
         if (!Set.of("CLIENT","SERVER").contains(side) || seconds<10 || seconds>300) throw new IllegalArgumentException("side/duration");
-        this.deepRequested=deepRequested;this.requestedSeconds=seconds;this.archiveSupplier=Objects.requireNonNull(archiveSupplier);
+        if(heapRequested&&!deepRequested)throw new IllegalArgumentException("heap requires deep");
+        this.heapRequested=heapRequested;this.deepRequested=deepRequested;this.requestedSeconds=seconds;this.archiveSupplier=Objects.requireNonNull(archiveSupplier);
         this.side=side; this.directory=directory; this.logger=logger;
+        worstEvents=new WorstEventEvidence(origin,side.equals("SERVER")?"FORGE_SERVER_TICK_WINDOW":"FRAME_START_INTERVAL");
         frameQuality=side.equals("CLIENT")?new FrameTailStats():null;
         dimensionTiming=side.equals("SERVER")?new DimensionTiming():null;
         networkRun=PacketCaptureRouter.begin(PacketCaptureRouter.Side.valueOf(side),origin);
+        workTimingRun=deepRequested?WorkTimingRouter.begin(WorkTimingRouter.Side.valueOf(side),origin):null;
+        agentBridge=deepRequested?new AgentCaptureBridge():null;
+        renderStageStats=deepRequested&&side.equals("CLIENT")?new RenderStageStats():null;
                 var worker=new ScheduledThreadPoolExecutor(1,r -> { Thread t=new Thread(r,"EriPulse-"+side); t.setDaemon(true); return t; });
         worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);worker.setRemoveOnCancelPolicy(true);
         executor=worker;
         systemSampler=new AsyncSystemSampler(side,deepRequested?2:5,()->{var c=new OshiSystemCollector();return c::sample;});
+        mainThreadSampler=deepRequested?new MainThreadSampler(side,origin):null;
         executor.execute(this::initialize);
         executor.scheduleWithFixedDelay(this::safeSample, 1, 1, TimeUnit.SECONDS);
         executor.schedule(this::close, seconds, TimeUnit.SECONDS);
@@ -88,13 +102,19 @@ public final class PulseCapture implements AutoCloseable {
     public boolean active() { return !stopping.get(); }
     public boolean finished() { return finished; }
     public Path result() { return result; }
-    public void addTick(long duration) { if(active()) tick.add(duration); }
+    public void contextMods(java.util.Collection<CaptureContext.ModVersion> mods){if(active())context.mods(mods);}
+    public void contextSettings(java.util.Map<String,?> settings){if(active())context.settings(elapsedMs(),settings);}
+    public boolean markContext(String label){return active()&&context.mark(elapsedMs(),label);}
+    public void observeMainThread(){if(!active())return;if(mainThreadSampler!=null)mainThreadSampler.registerCurrentThread();if(agentBridge!=null)agentBridge.bindIfNeeded();}
+    public void addTick(long duration) { long end=System.nanoTime();addTick(end-duration,end); }
+    public void addTick(long start,long end) { if(active()&&end>=start){tick.add(end-start);if(side.equals("SERVER"))worstEvents.observe(start,end);} }
     public void addDimensionTick(String id,long duration){if(active()&&dimensionTiming!=null)dimensionTiming.add(id,duration);}
     public void unmatchedDimensionTick(){if(active()&&dimensionTiming!=null)dimensionTiming.unmatched();}
     public synchronized void frameStart(long now) {
-        if(active() && previousFrame != 0 && now >= previousFrame){long ns=now-previousFrame;frame.add(ns);if(frameQuality!=null)frameQuality.add(ns);}
+        if(active() && previousFrame != 0 && now >= previousFrame){long ns=now-previousFrame;frame.add(ns);if(frameQuality!=null){frameQuality.add(ns);worstEvents.observe(previousFrame,now);}}
         previousFrame=now;
     }
+    public RenderStageStats renderStageStats(){return active()?renderStageStats:null;}
     public void addRender(long duration) { if(active()) render.add(duration); }
     public void addGpu(long duration){if(active())gpu.add(duration);}
     public void gpuObservation(String status,GpuQueryRing.Counters counters){if(active()){gpuStatus=status;gpuCounters=counters;}}
@@ -113,11 +133,11 @@ public final class PulseCapture implements AutoCloseable {
             ownsPartial=true;writer=JSON.newJsonWriter(out);
             writer.beginObject();writer.name("schemaVersion").value(1);writer.name("id").value(id.toString());writer.name("side").value(side);
             writer.name("beganUtc").value(utc.toString());writer.name("minecraft").value("1.20.1");writer.name("javaFeature").value(Runtime.version().feature());
-            writer.name("mode").value(deepRequested?"DEEP":"STANDARD");writer.name("samples").beginArray();
+            writer.name("mode").value(deepRequested?"DEEP":"STANDARD");writer.name("heapRequested").value(heapRequested);writer.name("samples").beginArray();
             if(deepRequested&&!stopping.get()){
                 if(!DEEP_ACTIVE.compareAndSet(false,true)){deepUnavailable="PROCESS_DEEP_CAPTURE_BUSY";return;}
                 ownsDeep=true;
-                try{deep=new DeepRecording(utc,requestedSeconds,ModOriginIndex.scan(archiveSupplier.get()));}
+                try{deep=new DeepRecording(utc,requestedSeconds,ModOriginIndex.scan(archiveSupplier.get()),heapRequested);}
                 catch(RuntimeException|LinkageError ex){deepUnavailable="DEEP_INIT_UNAVAILABLE_"+ex.getClass().getSimpleName();DEEP_ACTIVE.set(false);ownsDeep=false;}
             }
         }catch(Exception ex){writerBroken=true;errors.add(ex.getClass().getSimpleName());}
@@ -224,6 +244,7 @@ public final class PulseCapture implements AutoCloseable {
             "collectorStagesMs",row("osMxBean",(osDone-now)/1e6,"processCounter",(processCounterDone-now)/1e6,"physicalMemory",(memoryDone-processCounterDone)/1e6,"gcAndIds",(idsDone-osDone)/1e6,
                 "threadInfo",(infosDone-idsDone)/1e6,"threadCounters",(countersDone-infosDone)/1e6,
                 "threadRows",(rowsDone-countersDone)/1e6));
+        reliability.observe(observation);
         long encodeBegin=System.nanoTime();
         String encoded=JSON.toJson(observation);long bytes=encoded.getBytes(StandardCharsets.UTF_8).length;
         long encodeEnd=System.nanoTime(); samplerEncodeNs+=encodeEnd-encodeBegin;
@@ -238,18 +259,22 @@ public final class PulseCapture implements AutoCloseable {
     private static Long measuredDelta(long before,long after){return before>=0&&after>=before?after-before:null;}
     @Override public void close() {
         if(!stopping.compareAndSet(false,true)) return;
-        stopRequestedNs=System.nanoTime();systemSampler.close();PacketCaptureRouter.detach(networkRun);
+        stopRequestedNs=System.nanoTime();if(mainThreadSampler!=null)mainThreadSampler.close();systemSampler.close();PacketCaptureRouter.detach(networkRun);WorkTimingRouter.detach(workTimingRun);if(agentBridge!=null)agentBridge.close();if(renderStageStats!=null)renderStageStats.seal();
         executor.execute(() -> {
             try {
                 sample();
                 if(writerBroken||writer==null)throw new IOException("report stream unavailable");
+                Map<String,Object> agentReport=new LinkedHashMap<>(agentBridge==null?Map.of("status","NOT_REQUESTED"):agentBridge.report());
                 Map<String,Object> deepReport=null;
                 if(deep!=null){
                     long wall=System.nanoTime(),cpu0=currentThreadCpu(),alloc0=currentThreadAllocated();
-                    try{deepReport=deep.finish(directory.resolve("eripulse-"+id+".temporary.jfr"));}
+                    try{deepReport=deep.finish(directory.resolve("eripulse-"+id+".temporary.jfr"),agentReport,renderStageStats);}
                     catch(Exception ex){deepReport=row("status","UNAVAILABLE","reason",ex.getClass().getSimpleName());}
                     finally{deepExportWallNs=System.nanoTime()-wall;deepExportCpuNs=measuredDelta(cpu0,currentThreadCpu());deepExportAllocatedBytes=measuredDelta(alloc0,currentThreadAllocated());}
                 }else if(deepRequested){deepReport=row("status","UNAVAILABLE","reason",deepUnavailable);}
+                Map<String,Object> mainThreadReport=mainThreadSampler==null?null:mainThreadSampler.report();
+                boolean agentMixinObserved=false,agentListenerObserved=false;if(agentReport.get("rows") instanceof java.util.List<?> rows)for(Object x:rows)if(x instanceof Map<?,?> m){agentMixinObserved|="MIXIN_CALLBACK".equals(m.get("kind"));agentListenerObserved|="EVENT_LISTENER".equals(m.get("kind"));}
+                WorkTimingRouter.Snapshot workTimingReport=WorkTimingRouter.end(workTimingRun);boolean listenerObserved=workTimingReport!=null&&workTimingReport.timing().kinds().stream().anyMatch(k->k.kind()==WorkTiming.Kind.EVENT_LISTENER&&k.total().count()>0);
                 writer.endArray();writer.name("durationMs").value((stopRequestedNs-origin)/1e6);
                 writer.name("exportStartedAtMs").value((System.nanoTime()-origin)/1e6);
                 writer.name("frameQuality"); if(frameQuality==null)writer.nullValue();else JSON.toJson(frameQuality.snapshot(),FrameTailStats.Summary.class,writer);
@@ -261,7 +286,10 @@ public final class PulseCapture implements AutoCloseable {
                 writer.name("sampleCount").value(samplesWritten);writer.name("sampleByteBudget").value(SAMPLE_BYTE_BUDGET);
                 writer.name("sampleRowsDroppedForByteBudget").value(sampleRowsDroppedForByteBudget);
                 writer.name("stackCharacterBudgetRemaining").value(stackCharsRemaining);
-                writer.name("coverage");JSON.toJson(row("process","CAPTURED","threadStack","SAMPLED_1HZ_BOUNDED","threadAttribution",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_DECLARED_ARCHIVE_CLASS_EVIDENCE":"NOT_ENABLED",
+                writer.name("coverage");JSON.toJson(row("process","CAPTURED","threadStack","SAMPLED_1HZ_BOUNDED","mainThreadStack",mainThreadReport==null?"NOT_ENABLED":mainThreadReport.get("status"),"threadAttribution",deepReport!=null&&"CAPTURED".equals(deepReport.get("status"))?"JFR_DECLARED_ARCHIVE_CLASS_EVIDENCE":"NOT_ENABLED",
+                    "workTiming",!deepRequested?"NOT_REQUESTED":workTimingRun==null?"UNAVAILABLE_SIDE_BUSY":"BOUNDED_COMPLETED_INVOCATION_WALL_TIME",
+                    "renderStages",renderStageStats==null?"NOT_REQUESTED_OR_SERVER":"SAMPLED_CLIENT_BOUNDARY_INTERVALS","eventListenerTiming",!deepRequested?"NOT_REQUESTED":agentListenerObserved?"CAPTURED_AGENT_EVENTBUS_DISPATCH":listenerObserved?"CAPTURED_SELECTED_FORGE_TICK_DISPATCH":"NOT_OBSERVED_OR_HOOK_UNAVAILABLE","mixinCallbackTiming",!deepRequested?"NOT_REQUESTED":agentMixinObserved?"CAPTURED_AGENT_MIXIN_CALLBACKS":agentReport.get("status"),
+                    "heapHistogram",!heapRequested?"NOT_REQUESTED":deepReport==null||!(deepReport.get("heapHistogram") instanceof Map<?,?> h)?"UNAVAILABLE":h.get("status"),
                     "gpu",gpuStatus,"network",networkRun==null?"UNAVAILABLE_SIDE_BUSY":"BOUNDED_OBJECT_AND_CODEC_OBSERVATIONS","world",worldSnapshot==null?"NOT_ENABLED_OR_NO_SNAPSHOT":"BOUNDED_SERVER_THREAD_SNAPSHOT","extendedSystem",systemSampler.observation(origin).get("status"),"jfr",deepReport==null?"NOT_ENABLED":deepReport.get("status"),
                     "tickWork",side.equals("SERVER")?"FORGE_EVENT_WINDOW":"NOT_ENABLED","dimensionTickEventWork",dimensionTiming==null?"NOT_ENABLED":"FORGE_LEVEL_EVENT_WINDOW_BOUNDED","frameInterval",side.equals("CLIENT")?"FORGE_RENDER_START_INTERVAL":"NOT_ENABLED"),Map.class,writer);
                 writer.name("notes");JSON.toJson(List.of("CPU fractions are 0..1; process CPU uses counter delta per available processor; system CPU is the complete asynchronous OSHI logical CPU mean with its own timestamp, not a new value at every window. Thread CPU/allocation deltas are not attributed to the sampled stack.",
@@ -274,6 +302,13 @@ public final class PulseCapture implements AutoCloseable {
                 writer.name("network");JSON.toJson(row("status",networkRun==null?"UNAVAILABLE_SIDE_BUSY":"BOUNDED_OBJECT_AND_CODEC_OBSERVATIONS",
                     "wireBytes","UNAVAILABLE","objectSemantics","CONNECTION_METHOD_ENTRIES_NOT_DELIVERY","codecSemantics","SUCCESSFUL_UNCOMPRESSED_PACKET_ID_AND_BODY_BYTES_NOT_WIRE",
                     "snapshot",PacketCaptureRouter.end(networkRun)),Map.class,writer);
+                writer.name("renderStages");if(renderStageStats==null)writer.nullValue();else JSON.toJson(renderStageStats.snapshot(),RenderStageStats.Snapshot.class,writer);
+                writer.name("workTiming");if(workTimingReport==null)writer.nullValue();else JSON.toJson(workTimingReport,WorkTimingRouter.Snapshot.class,writer);
+                writer.name("mainThreadSampling");if(mainThreadSampler==null)writer.nullValue();else JSON.toJson(mainThreadReport,Map.class,writer);
+                writer.name("worstEvents");JSON.toJson(worstEvents.report(mainThreadReport),Map.class,writer);
+                writer.name("context");JSON.toJson(context.report(),Map.class,writer);
+                writer.name("agentInstrumentation");JSON.toJson(agentReport,Map.class,writer);
+                writer.name("reliability");JSON.toJson(reliability.report(sampleRowsDroppedForByteBudget,stackCharsRemaining,errors.size(),deepReport,mainThreadReport,deepRequested,agentReport,(stopRequestedNs-origin)/1e6),Map.class,writer);
                 writer.name("deep");if(deepReport==null)writer.nullValue();else JSON.toJson(deepReport,Map.class,writer);
                 writer.endObject();writer.close();writer=null;
                 try { Files.move(partial,destination,StandardCopyOption.ATOMIC_MOVE); }

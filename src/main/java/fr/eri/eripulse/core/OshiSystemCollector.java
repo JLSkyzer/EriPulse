@@ -11,10 +11,13 @@ public final class OshiSystemCollector {
  private final OperatingSystem os;
  private final HardwareAbstractionLayer hardware;
  private final int pid=Math.toIntExact(ProcessHandle.current().pid());
+ private final boolean windows=System.getProperty("os.name", "").startsWith("Windows");
+ private WindowsOwnProcessProbe nativeProcess;
+ private boolean nativeProcessUnavailable;
  private long[][] previousCpu;
  private long oldRead=-1,oldWrite=-1;
  private List<Map<String,Object>> gpuInventory;
- public OshiSystemCollector(){os=info.getOperatingSystem();hardware=info.getHardware();}
+ public OshiSystemCollector(){os=windows?null:info.getOperatingSystem();hardware=info.getHardware();}
  static Double fraction(long[] before,long[] after){
   if(before==null||after==null||before.length!=after.length||after.length<=CentralProcessor.TickType.IOWAIT.getIndex())return null;
   double total=0,idle=0;
@@ -35,6 +38,17 @@ public final class OshiSystemCollector {
   Map<String,Double> stages=new LinkedHashMap<>();long stage=System.nanoTime();
   result.put("provider","OSHI_6_2_2_LOCAL");result.put("coverage",coverage);
   try{
+   if(windows){
+    // Never fall back to per-sample Win32 WMI process enumeration if a native call fails.
+    if(nativeProcessUnavailable) coverage.put("ownProcess","UNAVAILABLE_NATIVE_PROBE_INITIALIZATION");
+    else{
+     try{if(nativeProcess==null)nativeProcess=new WindowsOwnProcessProbe();}
+     catch(RuntimeException|LinkageError failure){nativeProcessUnavailable=true;coverage.put("ownProcess","UNAVAILABLE_NATIVE_PROBE_"+failure.getClass().getSimpleName());}
+     if(nativeProcess!=null){var own=nativeProcess.sample();result.put("ownProcess",own);
+      boolean complete=Objects.equals(own.get("memoryStatus"),"CAPTURED")&&Objects.equals(own.get("ioStatus"),"CAPTURED")&&Objects.equals(own.get("cpuTimesStatus"),"CAPTURED");
+      coverage.put("ownProcess",complete?"WIN32_CURRENT_PROCESS_NATIVE":"PARTIAL_WIN32_CURRENT_PROCESS_NATIVE");}
+    }
+   }else{
    var proc=os.getProcess(pid);
    if(proc==null||proc.getProcessID()!=pid)coverage.put("ownProcess","UNAVAILABLE");
    else{
@@ -43,7 +57,7 @@ public final class OshiSystemCollector {
       "osKernelTimeMsTotal",nonnegative(proc.getKernelTime()),"osUserTimeMsTotal",nonnegative(proc.getUserTime()),
       "ioReadBytesTotal",nonnegative(read),"ioWriteBytesTotal",nonnegative(write),"ioReadDeltaBytes",delta(read,oldRead),"ioWriteDeltaBytes",delta(write,oldWrite)));
     oldRead=read;oldWrite=write;coverage.put("ownProcess","OSHI_REPORTED_PLATFORM_DEPENDENT");
-   }
+   }}
   }catch(RuntimeException|LinkageError e){coverage.put("ownProcess","UNAVAILABLE_"+e.getClass().getSimpleName());}
   stages.put("ownProcess",(System.nanoTime()-stage)/1e6);stage=System.nanoTime();
   try{
@@ -75,6 +89,7 @@ public final class OshiSystemCollector {
   result.put("collectorWorkMs",(System.nanoTime()-begin)/1e6);
   result.put("notes",List.of("Platform-reported process IO counters are not physical disk throughput; zero may reflect unsupported accounting.",
     "GPU inventory is adapter model and reported capacity, not GPU utilization or live VRAM usage.",
+    "On Windows own-process resident bytes are working set; private commit bytes are committed private memory, not virtual address-space size.",
     "No other process list, command line, file name, user, network address, or disk serial is exported."));
   return result;
  }

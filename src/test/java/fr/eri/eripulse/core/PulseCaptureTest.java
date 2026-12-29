@@ -14,6 +14,12 @@ class PulseCaptureTest {
   assertTrue(c.finished()); assertNotNull(c.result()); assertFalse(c.active());
   var root=JsonParser.parseString(Files.readString(c.result())).getAsJsonObject();
   assertEquals(1,root.get("schemaVersion").getAsInt());
+  var quality=root.getAsJsonObject("reliability");assertNotNull(quality);
+  assertEquals(1,quality.get("schema").getAsInt());
+  assertEquals(root.get("sampleCount").getAsLong()+root.get("sampleRowsDroppedForByteBudget").getAsLong(),quality.get("sampleWindows").getAsLong());
+  assertTrue(quality.get("memoryWindows").getAsLong()<=quality.get("sampleWindows").getAsLong());
+  assertEquals("HEURISTIC_QUALITY_FLAGS_NOT_CAUSAL_ATTRIBUTION",quality.get("scope").getAsString());
+  assertNotEquals("NO_CONFIGURED_WARNING_OBSERVED",quality.get("status").getAsString(),"single/short sample cannot certify CPU conditions");
   assertEquals("NOT_ENABLED",root.getAsJsonObject("coverage").get("gpu").getAsString());
   var row=root.getAsJsonArray("samples").get(0).getAsJsonObject();
   assertEquals(2,row.getAsJsonObject("tickWork").get("count").getAsInt());

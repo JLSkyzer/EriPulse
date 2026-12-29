@@ -21,7 +21,10 @@ public final class DeepRecording implements AutoCloseable {
     private final ModOriginIndex origins;
     private final Instant started;
     private boolean closed;
-    public DeepRecording(Instant origin,int seconds,ModOriginIndex origins){
+    private final boolean heapRequested;
+    public DeepRecording(Instant origin,int seconds,ModOriginIndex origins){this(origin,seconds,origins,false);}
+    public DeepRecording(Instant origin,int seconds,ModOriginIndex origins,boolean heapRequested){
+        this.heapRequested=heapRequested;
         if(seconds<10||seconds>300)throw new IllegalArgumentException("duration");
         this.origin=Objects.requireNonNull(origin);this.origins=Objects.requireNonNull(origins);
         var available=new HashSet<String>();
@@ -40,6 +43,10 @@ public final class DeepRecording implements AutoCloseable {
                 else if(type.equals("jdk.ThreadPark")||type.equals("jdk.ThreadSleep"))settings.withThreshold(Duration.ofMillis(20));
                 else if(!type.equals("jdk.GarbageCollection")&&!type.equals("jdk.GCPhasePause"))settings.withThreshold(Duration.ofMillis(2));
                 enabled.add(type);
+            }
+            if(heapRequested){
+                if(available.contains("jdk.OldObjectSample")){recording.enable("jdk.OldObjectSample").withStackTrace().with("cutoff","1 s");enabled.add("jdk.OldObjectSample");}
+                else unsupported.add("jdk.OldObjectSample");
             }
             recording.start();started=recording.getStartTime();
         }catch(RuntimeException ex){try{recording.close();}finally{origins.close();}throw ex;}
@@ -86,7 +93,9 @@ public final class DeepRecording implements AutoCloseable {
         return "Server thread".equals(n)?"SERVER_MAIN":"Render thread".equals(n)?"RENDER_MAIN":n!=null&&n.startsWith("EriPulse-")?"PROFILER":"OTHER";
     }
     /** Caller passes unique owned temp file; raw binary is never retained in the report. */
-    public Map<String,Object> finish(Path temp) throws java.io.IOException {
+    public Map<String,Object> finish(Path temp) throws java.io.IOException {return finish(temp,null);}
+    Map<String,Object> finish(Path temp,Map<String,Object> agentReport) throws java.io.IOException {return finish(temp,agentReport,null);}
+    Map<String,Object> finish(Path temp,Map<String,Object> agentReport,RenderStageStats renderStages) throws java.io.IOException {
         if(closed)throw new IllegalStateException("closed");
         boolean owned=false;
         try {
@@ -101,6 +110,7 @@ public final class DeepRecording implements AutoCloseable {
             List<Map<String,Object>> details=new ArrayList<>();
             JfrStackEvidence stackEvidence=new JfrStackEvidence();
             JfrCallTree callTree=new JfrCallTree();
+            OldObjectPaths oldObjects=new OldObjectPaths();
             long treeWallNs=0;
 
             long eventCount=0, droppedHot=0,droppedTime=0,droppedDetail=0,unexpected=0;
@@ -111,6 +121,7 @@ public final class DeepRecording implements AutoCloseable {
                     var e=input.readEvent();String type=e.getEventType().getName();
                     if(!enabled.contains(type)){unexpected++;continue;}
                     eventCount++;
+                    if(type.equals("jdk.OldObjectSample"))oldObjects.observe(e,origins);
                     long at=Duration.between(origin,e.getStartTime()).toMillis();
                     firstEventMs=firstEventMs==null?at:Math.min(firstEventMs,at);
                     lastEventMs=lastEventMs==null?at:Math.max(lastEventMs,at);
@@ -152,12 +163,17 @@ public final class DeepRecording implements AutoCloseable {
             long treeReportStart=System.nanoTime();
             Map<String,Object> callTreeReport=callTree.report(origins);
             long treeReportWallNs=System.nanoTime()-treeReportStart;
+            // High-impact inspection happens only after the actual measured interval and JFR stop.
+            Map<String,Object> histogram=heapRequested?HeapHistogram.capture(origins):null;
+            if(agentReport!=null)AgentCaptureBridge.attribute(agentReport,origins);
+            if(renderStages!=null)renderStages.attributeOverlays(origins);
             return map("status","CAPTURED","scope","JVM_PROCESS_SHARED_CLIENT_SERVER","startedUtc",started.toString(),"stoppedUtc",recording.getStopTime().toString(),
                 "rawBytesTemporary",rawBytes,"maxRecordingBytes",MAX_JFR_BYTES,"retention","BOUNDED_JFR_REPOSITORY_MAY_EVICT_OLD_CHUNKS",
                 "enabledTypes",enabled,"unsupportedTypes",unsupported,"eventCount",eventCount,"eventCapReached",false,"eventEvidenceThrottled",evidenceBudget.dropped()>0,
                 "firstRetainedEventAtMs",firstEventMs,"lastRetainedEventAtMs",lastEventMs,
                 "stackEvidenceBudget",evidenceBudget.report(),"droppedHotspotEvents",droppedHot,
                 "droppedTimelineEvents",droppedTime,"droppedDetails",droppedDetail,"ignoredEventTypes",unexpected,"origins",origins.coverage(),
+                "heapHistogram",histogram,"oldObjectPaths",oldObjects.report(heapRequested,enabled.contains("jdk.OldObjectSample")),
                 "callTree",callTreeReport,"callTreeAggregateWallNs",treeWallNs,"callTreeReportWallNs",treeReportWallNs,"totals",totalRows,"leafHotspots",hotRows,"timeline",timeRows,"durationEvents",details,"stackEvidence",evidence,
                 "notes",List.of("All allowlisted events remaining in the bounded recording contribute to totals; legacy stack evidence is sampled with per-type/second quotas; call tree aggregates every retained event independently.",
                     "ThreadPark and ThreadSleep threshold is 20ms; other non-GC duration event thresholds are 2ms. Wait durations are not CPU load.",

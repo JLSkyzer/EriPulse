@@ -1,0 +1,8 @@
+package fr.eri.eripulse.core;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+class WorstEventEvidenceTest {
+ @SuppressWarnings("unchecked") @Test void boundedRealWindowsAndNearbyStackNotCause(){long op=1000_000_000L;var w=new WorstEventEvidence(op,"FRAME_START_INTERVAL");for(int i=1;i<=30;i++)w.observe(op+i*1_000_000_000L,op+i*1_000_000_000L+i*1_000_000L);w.observe(op-1,op+1);var main=Map.<String,Object>of("rows",List.of(List.of(30010.0,30011.0,1,"RUNNABLE",0),List.of(29050.0,29051.0,1,"RUNNABLE",0)),"stacksLeafFirst",List.of(List.of("test#tick:1")));var r=w.report(main);var rows=(List<Map<String,Object>>)r.get("rows");assertEquals(30L,r.get("observations"));assertEquals(16,rows.size());assertEquals(30_000_000L,rows.get(0).get("durationNs"));assertEquals("OBSERVATION_OVERLAPS_EVENT",rows.get(0).get("stackStatus"));assertEquals("NEARBY_OBSERVATION_WITHIN_100MS",rows.get(1).get("stackStatus"));assertEquals(21.0,rows.get(1).get("distanceMs"));assertEquals("NO_RETAINED_STACK_WITHIN_100MS",rows.get(2).get("stackStatus"));assertEquals("DEEP_NOT_REQUESTED",((List<Map<String,Object>>)w.report(null).get("rows")).get(0).get("stackStatus"));}
+ @Test void readableNamesPreserveUnrelatedMethods(){var names=new MojangMethodNames(Map.of("m_215668_","getRange"));assertEquals("net.minecraft.sounds.SoundEvent#getRange:2",WorstEventEvidence.displayFrame("net.minecraft.sounds.SoundEvent#m_215668_:2",names));assertEquals("other.Mod#m_215668_:2",WorstEventEvidence.displayFrame("other.Mod#m_215668_:2",names));}
+}

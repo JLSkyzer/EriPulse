@@ -8,7 +8,7 @@ final class JfrEvidenceBudget {
   Map.entry("jdk.ExecutionSample",256),Map.entry("jdk.NativeMethodSample",128),Map.entry("jdk.ObjectAllocationSample",192),
   Map.entry("jdk.ThreadPark",16),Map.entry("jdk.ThreadSleep",16),Map.entry("jdk.JavaMonitorEnter",32),
   Map.entry("jdk.GarbageCollection",32),Map.entry("jdk.GCPhasePause",32),Map.entry("jdk.FileRead",32),Map.entry("jdk.FileWrite",32),
-  Map.entry("jdk.SocketRead",32),Map.entry("jdk.SocketWrite",32));
+  Map.entry("jdk.SocketRead",32),Map.entry("jdk.SocketWrite",32),Map.entry("jdk.OldObjectSample",32));
  private final Map<String,int[]> perSecond=new HashMap<>();
  private final Map<String,Long> kept=new TreeMap<>(),omitted=new TreeMap<>();
  private long dropped;

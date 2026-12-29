@@ -20,3 +20,20 @@ main{max-width:1248px}
 @media(max-width:600px){#dimensionTimingPanel .tableWrap table{table-layout:fixed;width:100%;min-width:0;font-size:11px}#dimensionTimingPanel th,#dimensionTimingPanel td{padding:5px 3px;white-space:normal;overflow-wrap:anywhere;word-break:normal}#dimensionTimingPanel th:first-child{width:29%}#dimensionTimingPanel th:nth-child(2){width:15%}#dimensionTimingPanel th:nth-child(3){width:11%}#dimensionTimingPanel th:nth-child(n+4){width:15%}}
 
 .ctPath{overflow-wrap:anywhere;line-height:1.55}.ctMethodButton{text-align:left;white-space:normal;overflow-wrap:anywhere;max-width:42rem}#callTreePanel .controls select{max-width:100%}#callTreePanel #ctOrigin{min-width:9rem}
+
+/* Work-timing provenance is a long machine-readable status; wrap it on narrow displays. */
+#workStatus{overflow-wrap:anywhere}#workKind{max-width:100%}
+
+#renderStagesStatus,#renderStagesQueries,#renderStagesRows td:first-child{overflow-wrap:anywhere}#renderStagesCards .card{min-width:0}#renderStagesCards .card span{overflow-wrap:anywhere}
+
+#compareStatus,#compareWarnings{overflow-wrap:anywhere}#comparePanel .controls .choose{white-space:normal}
+
+#reliabilityPanel p,#reliabilityPanel li,#reliabilityPanel dt,#reliabilityPanel dd{overflow-wrap:anywhere}#reliabilityPanel dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:8px 18px;font-size:13px}#reliabilityPanel dd{margin:0;text-align:right}#reliabilityPanel ul{padding-inline-start:1.5rem}#reliabilityPanel p:nth-of-type(2){color:var(--muted)}
+@media(max-width:600px){#reliabilityPanel dl{grid-template-columns:minmax(0,1fr) minmax(0,35%);gap:7px}}
+
+#worstEventsPanel details { margin: .55rem 0; overflow-wrap: anywhere; }
+#worstEventsPanel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto; }
+
+#contextPanel td,#compareContextRows li{overflow-wrap:anywhere} #contextPanel input[type=search]{max-width:100%;margin:0.5rem 0}
+
+#agentPanel td,#agentPanel p{overflow-wrap:anywhere} #agentPanel input,#agentPanel select{max-width:100%;margin:0.5rem 0}

@@ -76,15 +76,15 @@ final class JfrCallTree {
     }
     Map<String,Object> report(ModOriginIndex origins){
         Map<FrameKey,Integer> ids=new LinkedHashMap<>();List<Map<String,Object>> dictionary=new ArrayList<>(),out=new ArrayList<>();
-        long all=0,omitted=0,missing=0,truncated=0,unknown=0,nodes=0;
+        long all=0,omitted=0,missing=0,truncated=0,unknown=0,nodes=0; MojangMethodNames methodNames=MojangMethodNames.load();
         for(var e:groups.entrySet()){
             Group g=e.getValue();List<long[]> rows=new ArrayList<>(g.nodes.size());
             for(Node n:g.nodes){
-                int frame=-1;if(n.frame!=null){Integer previous=ids.get(n.frame);if(previous==null){previous=dictionary.size();ids.put(n.frame,previous);boolean special=n.frame.equals(UNKNOWN)||n.frame.equals(TRUNCATED);dictionary.add(Map.of("class",n.frame.owner,"method",n.frame.method,"descriptor",n.frame.descriptor,"origin",special?new ModOriginIndex.Origin("UNKNOWN",List.of()):origins.resolve(n.frame.owner)));}frame=previous;}
+                int frame=-1;if(n.frame!=null){Integer previous=ids.get(n.frame);if(previous==null){previous=dictionary.size();ids.put(n.frame,previous);boolean special=n.frame.equals(UNKNOWN)||n.frame.equals(TRUNCATED);var display=methodNames.display(n.frame.owner,n.frame.method);dictionary.add(Map.of("class",n.frame.owner,"method",n.frame.method,"displayMethod",display.name(),"methodNameSource",display.source(),"descriptor",n.frame.descriptor,"origin",special?new ModOriginIndex.Origin("UNKNOWN",List.of()):origins.resolve(n.frame.owner)));}frame=previous;}
                 rows.add(new long[]{n.parent,frame,n.total.count,n.self.count,n.omitted.count,n.total.duration,n.self.duration,n.omitted.duration,n.total.weight,n.self.weight,n.omitted.weight});
             }
             all+=g.root.total.count;omitted+=g.nodeBudgetOmitted;missing+=g.missing;truncated+=g.sourceTruncated;unknown+=g.unknownFrameEvents;nodes+=g.nodes.size();
-            out.add(Map.of("type",e.getKey().type,"role",e.getKey().role,"nodeLimit",g.limit,"rows",rows,"missingStackEvents",g.missing,"sourceTruncatedEvents",g.sourceTruncated,"nodeBudgetOmittedEvents",g.nodeBudgetOmitted,"unknownFrameEvents",g.unknownFrameEvents));
+            out.add(Map.of("type",e.getKey().type,"role",e.getKey().role,"nodeLimit",g.limit,"rows",rows,"missingStackEvents",g.missing,"sourceTruncatedEvents",g.sourceTruncated,"nodeBudgetOmittedEvents",g.nodeBudgetOmitted,"unknownFrameEvents",g.unknownFrameEvents,"originRanking",OriginRanking.group(rows,dictionary)));
         }
         return Map.ofEntries(Map.entry("status",omitted+missing+truncated+unknown>0?"PARTIAL_RETAINED_CALL_TREE":"CAPTURED_RETAINED_CALL_TREE"),Map.entry("schema",1),Map.entry("eventCount",all),Map.entry("nodeCount",nodes),Map.entry("missingStackEvents",missing),Map.entry("sourceTruncatedEvents",truncated),Map.entry("nodeBudgetOmittedEvents",omitted),Map.entry("unknownFrameEvents",unknown),Map.entry("columns",COLUMNS),Map.entry("frames",dictionary),Map.entry("groups",out),Map.entry("notes",List.of("Parent-to-leaf, row index is node ID; root parent/frame=-1. Inclusive = self + omitted + direct children for each metric unless numeric saturation. Every retained JFR event contributes to exactly one group root. Source-truncated ancestors are represented as an explicit marker, never inferred. Counts for CPU samples are statistical, not CPU milliseconds; duration/weight are event metrics, not additive across types. Origin is declared class candidate, not mixin ownership.")));
     }

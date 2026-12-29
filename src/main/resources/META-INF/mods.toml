@@ -11,7 +11,7 @@ displayTest="IGNORE_ALL_VERSION"
 [[dependencies.eripulse]]
 modId="forge"
 mandatory=true
-versionRange="[47.4.23,48)"
+versionRange="[47.4.20,48)"
 ordering="NONE"
 side="BOTH"
 [[dependencies.eripulse]]

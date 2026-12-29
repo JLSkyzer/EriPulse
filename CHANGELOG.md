@@ -19,3 +19,9 @@
 - Bilingual offline viewer with call tree navigation, backward compatibility, costs/losses and 64 MiB file limit.
 
 **Qualification and limits:** 30 JUnit tests, 3 native Forge GameTests, three real reports viewed at 1440 and 390 px. Isolated client ABBA (180 s per phase, same 609 chunks, 1280×720, VSync): two deep recordings had 24,691 and 28,038 JFR events until about 190 s, and 6,414 and 6,465 tree nodes. Render-start rates 30.91 / 30.75 / 30.72 / 31.05, 20 TPS; process CPU seconds 36.98 / 77.08 / 85.83 / 30.02. OS worker costs 12.13 and 14.13 CPU seconds, 6.63 and 8.61 GB cumulative allocation (not resident RAM). Max frame intervals 34.69 / 146.89 / 137.19 / 41.63 ms. Deep overhead is still significant, and this scene is not a real large-modpack benchmark. Use standard for a baseline and deep as a targeted diagnostic. Future work: further OS worker improvements, main-thread sampling, heap retention, and per-mod/stage timing.
+
+
+## 0.1.0-alpha.3 — 2026-12-29
+
+- FR : sondes système asynchrones optimisées, coût du profileur explicite, échantillonnage principal ciblé, histogramme heap et objets anciens à la demande ; timings gameplay, agent optionnel Mixin/EventBus, GPU asynchrone et surcouches par provenance, pires ticks/images, contexte, alertes et comparaison locale FR/EN. Compatibilité minimale Forge 47.4.20 testée dans un pack de 342 mods. Les limites de mesure sont dans QUALIFICATION.md.
+- EN: optimized asynchronous system probes, explicit profiler cost, targeted main-thread sampling, on-demand heap histogram and old-object paths; gameplay timing, optional Mixin/EventBus agent, asynchronous GPU stage timings and overlay provenance, worst ticks/frames, context, reliability warnings and bilingual offline comparison. Minimum Forge 47.4.20 tested with 342 mods. Measurement limits are documented in QUALIFICATION.md.

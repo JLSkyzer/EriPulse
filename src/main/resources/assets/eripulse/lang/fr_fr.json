@@ -8,5 +8,8 @@
   "eripulse.command.failed": "EriPulse : échec de l’export. Consultez le journal local.",
   "eripulse.command.saved": "EriPulse : fichier enregistré %s",
   "eripulse.side.server": "serveur",
-  "eripulse.side.client": "client"
+  "eripulse.side.client": "client",
+  "eripulse.command.deepHeapStarted": "EriPulse : capture approfondie %s + mémoire (%s s). L’inspection finale du tas peut suspendre le jeu ; les mesures de temps de l’inspection sont séparées.",
+  "eripulse.command.markerAdded": "EriPulse : repère ajouté à cette capture locale.",
+  "eripulse.command.markerRejected": "EriPulse : repère refusé (vide, plus de 120 caractères, caractères invalides ou limite atteinte)."
 }

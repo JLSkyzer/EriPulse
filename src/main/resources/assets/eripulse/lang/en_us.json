@@ -8,5 +8,8 @@
   "eripulse.command.failed": "EriPulse: export failed. See the local log.",
   "eripulse.command.saved": "EriPulse: saved %s",
   "eripulse.side.server": "server",
-  "eripulse.side.client": "client"
+  "eripulse.side.client": "client",
+  "eripulse.command.deepHeapStarted": "EriPulse: deep %s + heap capture (%s s). Final heap inspection may pause the game; inspection timing is reported separately.",
+  "eripulse.command.markerAdded": "EriPulse: marker added to this local capture.",
+  "eripulse.command.markerRejected": "EriPulse: marker rejected (empty, over 120 characters, invalid characters, or limit reached)."
 }

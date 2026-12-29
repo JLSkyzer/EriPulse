@@ -15,3 +15,19 @@ Lecteur unifié : coûts du collecteur, heure et séquence de mesure système, d
 Call trees group retained JFR events by type/thread role; select a group, metric, then a child or parent. Inclusive, self and omitted values share one group denominator. Missing old trees display as unavailable. Worker CPU/allocation and deep export costs are separate; these are not total JVM overhead.
 
 Les arbres JFR regroupent les événements retenus par catégorie et rôle. Choisir le groupe, la métrique, puis un enfant ou parent ; valeurs inclusives, propres et omises ont le même dénominateur. Les anciens rapports sans arbre restent lisibles. Coûts du worker CPU/allocations et export deep séparés, sans prétendre au coût total JVM.
+
+## Alpha.3 diagnostics (FR/EN, development)
+
+Rendering: bounded sample windows use actual render-thread CPU when available, wall time and asynchronous OpenGL GPU timestamps separately. World/HUD/overlay and post-chain windows may overlap; never add them as exclusive times or assume the declared overlay namespace proves mod ownership. A capture without a shader pass cannot certify shader timing. Pending, invalid and discarded GPU queries are explicit.
+
+Rendu : fenêtres échantillonnées bornées, temps CPU du thread quand disponible, temps mural et timestamps GPU OpenGL asynchrones séparés. Les fenêtres monde/HUD/overlays/post-traitement peuvent se chevaucher ; ne pas sommer ni attribuer un overlay à un mod uniquement par son namespace. Sans passe shader observée, aucune durée shader qualifiée. Requêtes GPU en attente, invalides, abandonnées explicites.
+
+Comparison: open report A, choose report B in the comparison panel, review observed deltas, and export JSON locally. Client/server mismatches are rejected; compare like-for-like scenes, modes and durations. Missing metrics and a zero denominator never produce a fabricated relative change. Window means are count-weighted; capture-wide 1% lows, when available, are separate. A delta is not causal evidence. Tests: `node test-comparison.cjs` from this directory.
+
+Comparaison : ouvrir le rapport A, sélectionner B dans le panneau, lire les écarts et exporter le JSON localement. Client/serveur incompatibles refusés ; comparer des scènes, modes et durées similaires. Une valeur manquante ou un dénominateur nul ne crée pas de variation fictive. Moyennes pondérées par observations, 1 % low de la capture entière séparé lorsqu'il existe. Un écart ne prouve pas sa cause.
+
+## Capture reliability / Fiabilité de la capture
+
+The reader displays explicit partial evidence, lost rows, memory pressure and possible non-JVM CPU contention. A caution is not proof of cause, and no warning does not certify a clean capture. The report comparator warns when either input has caution status.
+
+Le lecteur signale les preuves partielles, les lignes perdues, la pression mémoire et une éventuelle contention CPU non-JVM. Un avertissement ne démontre pas une cause ; son absence ne certifie pas une capture propre. Le comparateur signale tout rapport avec avertissement.

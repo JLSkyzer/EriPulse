@@ -4,6 +4,7 @@
   "package": "fr.eri.eripulse.mixin",
   "compatibilityLevel": "JAVA_16",
   "refmap": "eripulse.refmap.json",
-  "mixins": ["ConnectionPacketMixin", "PacketEncoderMixin", "PacketDecoderMixin"],
+  "mixins": ["ConnectionPacketMixin", "PacketEncoderMixin", "PacketDecoderMixin", "ServerLevelWorkMixin", "BlockEntityWorkMixin", "FunctionWorkMixin", "ForgeTickDispatchMixin"],
+  "client": ["ClientLevelWorkMixin", "LevelRenderBoundaryMixin", "PostChainBoundaryMixin"],
   "injectors": { "defaultRequire": 1 }
 }

@@ -19,5 +19,10 @@ class OshiSystemCollectorTest {
   // Provider availability varies; require explicit observed status, not invented nonzero data.
   assertTrue(report.get("coverage").toString().contains("ownProcess"));
   assertFalse(report.toString().contains(System.getProperty("user.home")));
+  if(System.getProperty("os.name", "").startsWith("Windows")) {
+   assertTrue(report.get("coverage").toString().contains("WIN32_CURRENT_PROCESS_NATIVE"));
+   assertTrue(report.get("ownProcess") instanceof java.util.Map);
+   assertEquals("WIN32_CURRENT_PROCESS_NATIVE", ((java.util.Map<?,?>)report.get("ownProcess")).get("source"));
+  }
  }
 }
